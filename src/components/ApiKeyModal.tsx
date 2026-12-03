@@ -123,7 +123,8 @@ export default function ApiKeyModal({
           <div className="space-y-2.5">
             <p className="text-xs leading-relaxed text-slate-600">
               10년치 재무제표의 한글 계정과목 변환을 위해 본인의 Gemini API 키가
-              필요합니다.
+              필요합니다. 영문 원문 엑셀은 API 키 없이 바로 다운로드할 수 있으며,
+              한글 번역본을 원할 때만 Gemini API 키를 입력해 주세요.
             </p>
             <a
               href="https://aistudio.google.com/apikey"

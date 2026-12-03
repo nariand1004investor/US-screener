@@ -62,6 +62,11 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
   const [downloadingTickers, setDownloadingTickers] = useState<Set<string>>(
     () => new Set()
   );
+  const [excelMenu, setExcelMenu] = useState<{
+    ticker: string;
+    top: number;
+    left: number;
+  } | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
   const [pendingExportTicker, setPendingExportTicker] = useState<string | null>(
@@ -73,6 +78,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     action?: { label: string; onClick: () => void };
   } | null>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
+  const excelMenuRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -144,6 +150,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     setCurrentPage(1);
     setPageInput("1");
     setActiveHoverKey(null);
+    setExcelMenu(null);
   };
 
   const handlePageChange = (page: number) => {
@@ -151,6 +158,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     setCurrentPage(clamped);
     setPageInput(String(clamped));
     setActiveHoverKey(null);
+    setExcelMenu(null);
     tableContainerRef.current?.scrollTo({ top: 0 });
   };
 
@@ -172,11 +180,78 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     }
   };
 
-  const handleExportExcel = async (ticker: string, overrideApiKey?: string) => {
+  useEffect(() => {
+    if (!excelMenu) return;
+
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (excelMenuRef.current?.contains(target)) return;
+      if (target?.closest?.('[data-excel-menu-trigger="true"]')) return;
+      setExcelMenu(null);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setExcelMenu(null);
+      }
+    };
+
+    const handleCloseOnMove = () => setExcelMenu(null);
+    const tableEl = tableContainerRef.current;
+
+    window.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", handleCloseOnMove);
+    tableEl?.addEventListener("scroll", handleCloseOnMove);
+
+    return () => {
+      window.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", handleCloseOnMove);
+      tableEl?.removeEventListener("scroll", handleCloseOnMove);
+    };
+  }, [excelMenu]);
+
+  const handleOpenExcelMenu = (
+    ticker: string,
+    e: React.MouseEvent<HTMLButtonElement>
+  ) => {
+    if (downloadingTickers.has(ticker)) return;
+    if (excelMenu?.ticker === ticker) {
+      setExcelMenu(null);
+      return;
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const menuWidth = 228;
+    const menuHeight = 132;
+    const gap = 6;
+    const margin = 12;
+
+    const left = Math.max(
+      margin,
+      Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - margin)
+    );
+    const openBelow =
+      rect.bottom + gap + menuHeight <= window.innerHeight - margin;
+    const top = openBelow
+      ? rect.bottom + gap
+      : Math.max(margin, rect.top - menuHeight - gap);
+
+    setActiveHoverKey(null);
+    setExcelMenu({ ticker, top, left });
+  };
+
+  const handleExportExcel = async (
+    ticker: string,
+    language: "en" | "ko",
+    overrideApiKey?: string
+  ) => {
     if (downloadingTickers.has(ticker)) return;
 
-    const keyToUse = (overrideApiKey ?? apiKey).trim();
-    if (!keyToUse) {
+    const keyToUse =
+      language === "ko" ? (overrideApiKey ?? apiKey).trim() : "";
+    if (language === "ko" && !keyToUse) {
       setPendingExportTicker(ticker);
       setIsApiKeyModalOpen(true);
       return;
@@ -194,7 +269,11 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ ticker, apiKey: keyToUse }),
+        body: JSON.stringify(
+          language === "ko"
+            ? { ticker, language: "ko", apiKey: keyToUse }
+            : { ticker, language: "en" }
+        ),
       });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
@@ -202,7 +281,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
           typeof errBody?.error === "string" && errBody.error.trim()
             ? errBody.error
             : `${ticker} 재무제표 엑셀 생성에 실패했습니다.`;
-        if (res.status === 401) {
+        if (res.status === 401 && language === "ko") {
           showToast("error", msg, {
             label: "API 키 수정",
             onClick: () => {
@@ -226,7 +305,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
       const encodedHeader = res.headers.get("X-File-Name");
       const fileName = encodedHeader
         ? decodeURIComponent(encodedHeader)
-        : `${ticker}_10Y_Financials.xlsx`;
+        : `${ticker}_10Y_Financials_${language === "ko" ? "KO" : "EN"}.xlsx`;
 
       const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -253,6 +332,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
   };
 
   const handleOpenApiKeyModal = () => {
+    setExcelMenu(null);
     setPendingExportTicker(null);
     setIsApiKeyModalOpen(true);
   };
@@ -276,7 +356,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     setPendingExportTicker(null);
 
     if (queuedTicker) {
-      void handleExportExcel(queuedTicker, trimmed);
+      void handleExportExcel(queuedTicker, "ko", trimmed);
     } else {
       showToast("success", "Gemini API 키가 브라우저에 저장되었습니다.");
     }
@@ -549,12 +629,17 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                       <td className="px-2 py-1.5 text-center whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => handleExportExcel(stock.ticker)}
+                          data-excel-menu-trigger="true"
+                          onClick={(e) => handleOpenExcelMenu(stock.ticker, e)}
                           disabled={isDownloading}
+                          aria-haspopup="menu"
+                          aria-expanded={excelMenu?.ticker === stock.ticker}
                           aria-label={`${stock.ticker} 10년 재무제표 엑셀 다운로드`}
                           className={`inline-flex items-center justify-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
                             isDownloading
                               ? "cursor-wait border-blue-200 bg-blue-50 text-[#1d68b8]"
+                              : excelMenu?.ticker === stock.ticker
+                              ? "border-[#1d68b8] bg-[#e8f1fb] text-[#1d68b8]"
                               : "border-slate-200 bg-white text-slate-700 hover:border-[#1d68b8]/40 hover:bg-[#f1f6fc] hover:text-[#1d68b8]"
                           }`}
                         >
@@ -672,6 +757,68 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
           </div>
         </div>
       </main>
+
+      {excelMenu && (
+        <div
+          ref={excelMenuRef}
+          role="menu"
+          aria-label={`${excelMenu.ticker} 재무제표 다운로드 방식 선택`}
+          style={{ top: excelMenu.top, left: excelMenu.left }}
+          className="fixed z-40 w-[228px] overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-xl"
+        >
+          <div className="border-b border-slate-100 px-3 py-1.5 text-[11px] font-semibold text-slate-500">
+            {excelMenu.ticker} 10년치 재무제표
+          </div>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const ticker = excelMenu.ticker;
+              setExcelMenu(null);
+              void handleExportExcel(ticker, "en");
+            }}
+            className="flex w-full items-start gap-2.5 px-3 py-2 text-left transition-colors hover:bg-[#f1f6fc]"
+          >
+            <FileSpreadsheet className="mt-0.5 h-4 w-4 shrink-0 text-[#16a34a]" />
+            <div>
+              <div className="text-xs font-semibold text-slate-900">
+                영문 원문 (.xlsx)
+              </div>
+              <div className="text-[11px] text-slate-500">
+                API 키 불필요 · 즉시 다운로드
+              </div>
+            </div>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const ticker = excelMenu.ticker;
+              setExcelMenu(null);
+              void handleExportExcel(ticker, "ko");
+            }}
+            className="flex w-full items-start gap-2.5 border-t border-slate-100 px-3 py-2 text-left transition-colors hover:bg-[#f1f6fc]"
+          >
+            <KeyRound
+              className={`mt-0.5 h-4 w-4 shrink-0 ${
+                hasApiKey ? "text-emerald-600" : "text-[#1d68b8]"
+              }`}
+            />
+            <div>
+              <div className="text-xs font-semibold text-slate-900">
+                한글 번역 (.xlsx)
+              </div>
+              <div
+                className={`text-[11px] ${
+                  hasApiKey ? "text-emerald-700" : "text-slate-500"
+                }`}
+              >
+                {hasApiKey ? "등록된 키로 다운로드" : "Gemini API 키 필요"}
+              </div>
+            </div>
+          </button>
+        </div>
+      )}
 
       {toast && (
         <div

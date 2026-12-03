@@ -7859,6 +7859,94 @@ function translateSpecialAndInsuranceLabels(contextualLabel, tag = '', stmtType 
   return null;
 }
 
+const SEGMENT_PREFIX_ENG_MAP = {
+  SEG_INSURANCE_OTHER: 'Insurance & Other',
+  SEG_RAILROAD_UTILITIES_ENERGY: 'Railroad, Utilities & Energy',
+  SEG_FINANCE_PRODUCTS: 'Finance & Financial Products',
+  SEG_SUB_RAILROAD: 'Railroad',
+  SEG_SUB_UTILITIES_ENERGY: 'Utilities & Energy',
+};
+
+const GENERIC_NON_MERGE_TAGS = new Set([
+  'OtherAssets',
+  'OtherAssetsCurrent',
+  'OtherAssetsNoncurrent',
+  'OtherLiabilities',
+  'OtherLiabilitiesCurrent',
+  'OtherLiabilitiesNoncurrent',
+  'OtherOperatingIncomeExpenseNet',
+  'OtherNonoperatingIncomeExpense',
+  'OtherExpenses',
+  'OtherCostAndExpenseOperating',
+  'IncreaseDecreaseInOtherOperatingCapitalNet',
+  'PaymentsForProceedsFromOtherInvestingActivities',
+  'ProceedsFromPaymentsForOtherFinancingActivities',
+]);
+
+function humanizeXbrlTag(tag) {
+  return String(tag || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/_/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildEnglishDisplayLabel(item) {
+  let base = String(item.companyLabel || item.contextualLabel || '')
+    .replace(/\s+/g, ' ')
+    .replace(/:\s*$/, '')
+    .trim();
+  if (!base) {
+    base = humanizeXbrlTag(item.tag) || 'Financial Line Item';
+  }
+
+  const dim = String(item.dimMember || '');
+  if (dim.startsWith('CLASS_')) {
+    const classLabel =
+      dim === 'CLASS_A'
+        ? 'Class A'
+        : dim === 'CLASS_B'
+        ? 'Class B'
+        : dim.replace(/^CLASS_/, 'Class ');
+    if (!new RegExp(`\\b${classLabel}\\b`, 'i').test(base)) {
+      return `${classLabel} - ${base}`;
+    }
+    return base;
+  }
+
+  if (dim.startsWith('SEG_')) {
+    const segName =
+      SEGMENT_PREFIX_ENG_MAP[dim] ||
+      dim
+        .replace(/^SEG_/, '')
+        .replace(/_/g, ' ')
+        .toLowerCase()
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+    if (segName && !base.toLowerCase().startsWith(`[${segName.toLowerCase()}`)) {
+      return `[${segName}] ${base}`;
+    }
+  }
+
+  return base;
+}
+
+function normalizeEnglishAccountKey(label) {
+  return stripDynamicParentheticals(String(label || ''))
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function getLatestNonNullIndex(values) {
+  if (!Array.isArray(values)) return -1;
+  for (let i = values.length - 1; i >= 0; i--) {
+    if (values[i] !== null) return i;
+  }
+  return -1;
+}
+
 const SEGMENT_PREFIX_KOR_MAP = {
   SEG_INSURANCE_OTHER: '보험및기타',
   SEG_RAILROAD_UTILITIES_ENERGY: '철도·유틸리티·에너지',
@@ -8437,8 +8525,9 @@ async function alignAndTranslateWithGemini(itemsToTranslate, allSheetsRows, apiK
   return result;
 }
 
-export async function exportSecExcel({ ticker, apiKey = '', userEmail = '' }) {
+export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', language = 'en' }) {
   try {
+    const isEnglish = String(language || 'en').trim().toLowerCase() !== 'ko';
     if (!ticker || !String(ticker).trim()) {
       return NextResponse.json(
         { error: '티커를 입력해 주세요.' },
@@ -10104,9 +10193,26 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '' }) {
     };
 
     // =========================================================================================
-    // 5. ★ 수치 확정 이후 한글 계정명(korName) 결정 단계 (수치 데이터는 이미 위 4단계에서 100% 확정됨!)
+    // 5. ★ 수치 확정 이후 계정명 결정 단계 (en: 영문 원문 규칙 정렬 / ko: K-IFRS 한글 번역)
     // =========================================================================================
-    const REVENUE_TOTAL_TAGS = new Set([
+    if (isEnglish) {
+      for (const key of ['IS', 'BS', 'CF']) {
+        for (const item of rawSheets[key]) {
+          if (
+            (item.tag === 'OperatingExpenses' || item.tag === 'CostsAndExpenses') &&
+            !/^(?:total\s+)?(?:operating\s+expenses?|costs?\s+and\s+expenses?)$/i.test(
+              item.contextualLabel || ''
+            )
+          ) {
+            item.isNonTotalOperatingExpense = true;
+          }
+          const engDisplay = buildEnglishDisplayLabel(item);
+          item.displayName = engDisplay;
+          item.alignNormLabel = normalizeEnglishAccountKey(engDisplay);
+        }
+      }
+    } else {
+      const REVENUE_TOTAL_TAGS = new Set([
       'RevenueFromContractWithCustomerExcludingAssessedTax',
       'RevenueFromContractWithCustomerIncludingAssessedTax',
       'Revenues',
@@ -10721,6 +10827,13 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '' }) {
       }
     }
 
+      for (const key of ['IS', 'BS', 'CF']) {
+        for (const item of rawSheets[key]) {
+          item.displayName = item.korName;
+        }
+      }
+    }
+
     // 6. 시트별 최종 행 조립 (MSA Safety 버전과 100% 동일)
     const sheetsData = { IS: [], BS: [], CF: [] };
 
@@ -10732,46 +10845,86 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '' }) {
       for (const item of rawSheets[key]) {
         const itemCfSection = key === 'CF' ? currentCfSection : 0;
         const itemBsSection = key === 'BS' ? currentBsSection : 0;
-        const isBold =
-          item.isNonTotalOperatingExpense ||
-          item.isNonTotalRevenue ||
-          item.isNonTotalMarketableSecurities ||
-          (item.dimMember && !item.isTotalRow)
+        const isBold = isEnglish
+          ? item.isNonTotalOperatingExpense ||
+            item.isNonTotalRevenue ||
+            item.isNonTotalMarketableSecurities ||
+            (item.dimMember && !item.isTotalRow)
+            ? false
+            : Boolean(item.stdRule?.bold || item.isTotalRow)
+          : item.isNonTotalOperatingExpense ||
+            item.isNonTotalRevenue ||
+            item.isNonTotalMarketableSecurities ||
+            (item.dimMember && !item.isTotalRow)
             ? false
             : Boolean(item.stdRule?.bold || item.isTotalRow || /^\[.*\]$/.test(item.korName));
 
-        const existingRow = mergedRows.find(
-          (r) =>
-            r.korName === item.korName &&
-            r.rowType === item.rowType &&
-            (r.dimMember || '') === (item.dimMember || '') &&
-            (key !== 'CF' || r.cfSection === itemCfSection) &&
-            (key !== 'BS' || r.bsSection === itemBsSection) &&
-            r.values.some((v, i) => v === null && item.values[i] !== null) &&
-            !r.values.some(
+        const existingRow = mergedRows.find((r) => {
+          if (
+            r.rowType !== item.rowType ||
+            (r.dimMember || '') !== (item.dimMember || '') ||
+            (key === 'CF' && r.cfSection !== itemCfSection) ||
+            (key === 'BS' && r.bsSection !== itemBsSection)
+          ) {
+            return false;
+          }
+          if (!r.values.some((v, i) => v === null && item.values[i] !== null)) {
+            return false;
+          }
+          if (
+            r.values.some(
               (v, i) => v !== null && item.values[i] !== null && Math.abs(v - item.values[i]) > 5
             )
-        );
+          ) {
+            return false;
+          }
+          if (!isEnglish) {
+            return r.korName === item.korName;
+          }
+          const sameNormLabel =
+            Boolean(item.alignNormLabel) && r.alignNormLabel === item.alignNormLabel;
+          const sameConceptTag =
+            Boolean(item.tag) &&
+            r.tag === item.tag &&
+            !GENERIC_NON_MERGE_TAGS.has(item.tag) &&
+            Boolean(r.isTotalRow) === Boolean(item.isTotalRow);
+          return sameNormLabel || sameConceptTag;
+        });
 
         if (existingRow) {
+          if (
+            isEnglish &&
+            getLatestNonNullIndex(item.values) > getLatestNonNullIndex(existingRow.values)
+          ) {
+            existingRow.displayName = item.displayName;
+          }
           existingRow.values = existingRow.values.map((v, i) =>
             v !== null && v !== 0 ? v : item.values[i] !== null ? item.values[i] : v
           );
           existingRow.bold = existingRow.bold || isBold;
         } else {
-          const sig = `${item.rowType}_${item.dimMember || ''}_${itemCfSection}_${itemBsSection}_${item.korName}_${item.values.join(',')}`;
+          const rowLabelKey = isEnglish
+            ? item.alignNormLabel || item.displayName
+            : item.korName;
+          const sig = `${item.rowType}_${item.dimMember || ''}_${itemCfSection}_${itemBsSection}_${rowLabelKey}_${item.values.join(',')}`;
           if (
             !mergedRows.some(
               (r) =>
-                `${r.rowType}_${r.dimMember || ''}_${r.cfSection ?? 0}_${r.bsSection ?? 0}_${r.korName}_${r.values.join(',')}` === sig
+                `${r.rowType}_${r.dimMember || ''}_${r.cfSection ?? 0}_${r.bsSection ?? 0}_${
+                  isEnglish ? r.alignNormLabel || r.displayName : r.korName
+                }_${r.values.join(',')}` === sig
             )
           ) {
             mergedRows.push({
               rowType: item.rowType,
+              tag: item.tag || '',
+              isTotalRow: Boolean(item.isTotalRow),
               dimMember: item.dimMember || '',
               cfSection: itemCfSection,
               bsSection: itemBsSection,
-              korName: item.korName,
+              korName: item.korName || '',
+              displayName: item.displayName,
+              alignNormLabel: item.alignNormLabel || '',
               isEps: item.isEps,
               bold: isBold,
               values: [...item.values],
@@ -10818,17 +10971,26 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '' }) {
     workbook.creator = 'SEC 10-K Analyzer';
     workbook.created = new Date();
 
-    const sheetConfigs = [
-      { key: 'IS', title: '손익계산서' },
-      { key: 'BS', title: '재무상태표' },
-      { key: 'CF', title: '현금흐름표' },
-    ];
+    const sheetConfigs = isEnglish
+      ? [
+          { key: 'IS', title: 'Income Statement' },
+          { key: 'BS', title: 'Balance Sheet' },
+          { key: 'CF', title: 'Cash Flow' },
+        ]
+      : [
+          { key: 'IS', title: '손익계산서' },
+          { key: 'BS', title: '재무상태표' },
+          { key: 'CF', title: '현금흐름표' },
+        ];
 
     for (const cfg of sheetConfigs) {
       const ws = workbook.addWorksheet(cfg.title);
       ws.views = [{ state: 'frozen', xSplit: 1, ySplit: 1 }];
 
-      const headerRow = ws.addRow(['구분', ...targetYears.map(String)]);
+      const headerRow = ws.addRow([
+        isEnglish ? 'Account' : '구분',
+        ...targetYears.map(String),
+      ]);
       headerRow.height = 24;
       headerRow.font = { bold: true, color: { argb: 'FF1E3A8A' } };
       headerRow.fill = {
@@ -10839,7 +11001,7 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '' }) {
       headerRow.alignment = { horizontal: 'center', vertical: 'middle' };
 
       for (const item of sheetsData[cfg.key]) {
-        const row = ws.addRow([item.korName, ...item.values]);
+        const row = ws.addRow([item.displayName, ...item.values]);
         if (item.bold) {
           row.font = { bold: true };
           row.fill = {
@@ -10868,11 +11030,12 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '' }) {
 
       ws.columns.forEach((col, idx) => {
         let maxLen = idx === 0 ? 32 : 13;
+        const maxColWidth = isEnglish ? 58 : 52;
         col.eachCell({ includeEmpty: true }, (cell) => {
           const text = cell.value ? String(cell.value) : '';
           const korCount = (text.match(/[가-힣]/g) || []).length;
           const visualLen = text.length + korCount * 0.8;
-          if (visualLen > maxLen) maxLen = Math.min(visualLen + 4, 52);
+          if (visualLen > maxLen) maxLen = Math.min(visualLen + 4, maxColWidth);
         });
         col.width = Math.ceil(maxLen);
       });
@@ -10880,7 +11043,7 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '' }) {
 
     const buffer = await workbook.xlsx.writeBuffer();
     const safeTicker = query.replace(/[^A-Z0-9._-]/g, '') || 'Financials';
-    const fileName = `${safeTicker}_10Y_Financials.xlsx`;
+    const fileName = `${safeTicker}_10Y_Financials_${isEnglish ? 'EN' : 'KO'}.xlsx`;
 
     return new NextResponse(buffer, {
       status: 200,

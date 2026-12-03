@@ -11,11 +11,11 @@ const INVALID_GEMINI_KEY_MSG =
   "입력하신 Gemini API 키가 유효하지 않거나 사용 한도를 초과했습니다. 키를 다시 확인해 주세요.";
 
 export async function POST(request: NextRequest) {
-  let body: { ticker?: unknown; apiKey?: unknown } = {};
+  let body: { ticker?: unknown; language?: unknown; apiKey?: unknown } = {};
   try {
     const parsed = await request.json();
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      body = parsed as { ticker?: unknown; apiKey?: unknown };
+      body = parsed as { ticker?: unknown; language?: unknown; apiKey?: unknown };
     } else {
       return NextResponse.json(
         { error: "잘못된 요청 형식입니다." },
@@ -35,6 +35,40 @@ export async function POST(request: NextRequest) {
       { error: "티커 파라미터가 필요합니다." },
       { status: 400 }
     );
+  }
+
+  let language: "en" | "ko" = "en";
+  if (
+    body.language !== undefined &&
+    body.language !== null &&
+    body.language !== ""
+  ) {
+    if (typeof body.language !== "string") {
+      return NextResponse.json(
+        { error: "지원하지 않는 언어 옵션입니다. ('en' 또는 'ko')" },
+        { status: 400 }
+      );
+    }
+    const normalizedLang = body.language.trim().toLowerCase();
+    if (normalizedLang === "en" || normalizedLang === "ko") {
+      language = normalizedLang;
+    } else {
+      return NextResponse.json(
+        { error: "지원하지 않는 언어 옵션입니다. ('en' 또는 'ko')" },
+        { status: 400 }
+      );
+    }
+  }
+
+  const userEmail = process.env.SEC_USER_EMAIL?.trim() || "";
+
+  if (language === "en") {
+    return exportSecExcel({
+      ticker,
+      apiKey: "",
+      userEmail,
+      language: "en",
+    });
   }
 
   const bodyApiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
@@ -62,7 +96,10 @@ export async function POST(request: NextRequest) {
     // On transient network timeout, continue to exportSecExcel which has its own handling.
   }
 
-  const userEmail = process.env.SEC_USER_EMAIL?.trim() || "";
-
-  return exportSecExcel({ ticker, apiKey, userEmail });
+  return exportSecExcel({
+    ticker,
+    apiKey,
+    userEmail,
+    language: "ko",
+  });
 }
