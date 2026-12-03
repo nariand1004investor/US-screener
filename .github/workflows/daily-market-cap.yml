@@ -1,0 +1,45 @@
+name: Daily Market Cap & Price Update
+
+on:
+  schedule:
+    # KST Tue-Sat 07:30 (UTC Mon-Fri 22:30, after US market close)
+    - cron: "30 22 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-market-cap-update
+  cancel-in-progress: false
+
+jobs:
+  update-market-cap:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: python -m pip install --no-cache-dir requests
+
+      - name: Update market cap, price, and rank from Nasdaq API
+        run: python scripts/update_market_cap.py
+
+      - name: Commit and push updated screener JSON
+        run: |
+          if git diff --quiet -- public/data/revenue_screener.json; then
+            echo "No changes detected in public/data/revenue_screener.json."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/revenue_screener.json
+          git commit -m "chore: daily market cap & price update"
+          git push origin HEAD:main
