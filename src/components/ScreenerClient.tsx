@@ -3,9 +3,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
   FileSpreadsheet,
+  FileText,
   KeyRound,
   Loader2,
   Search,
@@ -382,15 +385,15 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
   return (
     <div className="min-h-screen bg-white text-slate-900">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-[1440px] flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3.5 sm:px-6">
+          <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1">
             <div className="flex items-center gap-2">
-              <BarChart3 className="h-5 w-5 text-[#1d68b8]" />
-              <h1 className="text-lg font-bold tracking-tight text-slate-900">
-                미국 상장기업 10년 매출 스크리너
+              <BarChart3 className="h-5 w-5 shrink-0 text-[#1d68b8]" />
+              <h1 className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
+                미국 상장기업 스크리너
               </h1>
             </div>
-            <div className="flex items-center gap-3 text-xs text-slate-500">
+            <div className="flex items-center gap-2.5 text-xs text-slate-500 whitespace-nowrap">
               <span>기준일 {formatUpdatedAt(data.updatedAt)}</span>
               <span className="text-slate-300">|</span>
               <span className="tabular-nums">
@@ -415,8 +418,35 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
             </div>
           </div>
 
-          <div className="flex w-full items-center gap-2 sm:w-auto">
-            <div className="relative flex-1 sm:w-72">
+          <div className="flex w-full flex-wrap items-center gap-2 lg:w-auto lg:justify-end">
+            <a
+              href="https://blog.naver.com/jiniand1004"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:border-[#1d68b8]/40 hover:bg-[#f1f6fc] hover:text-[#1d68b8]"
+            >
+              <FileText className="h-3.5 w-3.5 text-[#1d68b8]" />
+              <span>10개년 재무제표 분석 블로그</span>
+              <ExternalLink className="h-3 w-3 opacity-60" />
+            </a>
+
+            <a
+              href="https://www.yes24.com/product/goods/124838987"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:border-[#1d68b8]/40 hover:bg-[#f1f6fc] hover:text-[#1d68b8]"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-[#1d68b8]" />
+              <span>재무제표 분석방법 도서 구매</span>
+              <ExternalLink className="h-3 w-3 opacity-60" />
+            </a>
+
+            <span
+              aria-hidden="true"
+              className="mx-0.5 hidden h-4 w-px bg-slate-200 xl:block"
+            />
+
+            <div className="relative min-w-[200px] flex-1 sm:w-60 sm:flex-none">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
