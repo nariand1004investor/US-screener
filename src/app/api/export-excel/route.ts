@@ -1,0 +1,68 @@
+import { NextRequest, NextResponse } from "next/server";
+import { exportSecExcel } from "@/lib/secExcelExporter";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+const MISSING_GEMINI_KEY_MSG =
+  "Gemini API 키가 필요합니다. 상단의 'API 키 설정'에서 키를 입력해 주세요.";
+const INVALID_GEMINI_KEY_MSG =
+  "입력하신 Gemini API 키가 유효하지 않거나 사용 한도를 초과했습니다. 키를 다시 확인해 주세요.";
+
+export async function POST(request: NextRequest) {
+  let body: { ticker?: unknown; apiKey?: unknown } = {};
+  try {
+    const parsed = await request.json();
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      body = parsed as { ticker?: unknown; apiKey?: unknown };
+    } else {
+      return NextResponse.json(
+        { error: "잘못된 요청 형식입니다." },
+        { status: 400 }
+      );
+    }
+  } catch {
+    return NextResponse.json(
+      { error: "잘못된 요청 형식입니다." },
+      { status: 400 }
+    );
+  }
+
+  const ticker = typeof body.ticker === "string" ? body.ticker.trim() : "";
+  if (!ticker) {
+    return NextResponse.json(
+      { error: "티커 파라미터가 필요합니다." },
+      { status: 400 }
+    );
+  }
+
+  const bodyApiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+  const headerApiKey = request.headers.get("x-gemini-api-key")?.trim() || "";
+  const apiKey = bodyApiKey || headerApiKey;
+
+  if (!apiKey) {
+    return NextResponse.json({ error: MISSING_GEMINI_KEY_MSG }, { status: 401 });
+  }
+
+  try {
+    const checkRes = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
+        apiKey
+      )}`,
+      { method: "GET", signal: AbortSignal.timeout(8000) }
+    );
+    if ([400, 401, 403, 429].includes(checkRes.status)) {
+      return NextResponse.json(
+        { error: INVALID_GEMINI_KEY_MSG },
+        { status: 401 }
+      );
+    }
+  } catch {
+    // On transient network timeout, continue to exportSecExcel which has its own handling.
+  }
+
+  const userEmail = process.env.SEC_USER_EMAIL?.trim() || "";
+
+  return exportSecExcel({ ticker, apiKey, userEmail });
+}

@@ -1,0 +1,718 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  BarChart3,
+  ChevronLeft,
+  ChevronRight,
+  FileSpreadsheet,
+  KeyRound,
+  Loader2,
+  Search,
+  X,
+} from "lucide-react";
+import ApiKeyModal from "@/components/ApiKeyModal";
+import CompanyHoverCell from "@/components/CompanyHoverCell";
+import MetricHoverCell, { type MetricKey } from "@/components/MetricHoverCell";
+import {
+  formatMarketCap,
+  formatPrice,
+  formatUpdatedAt,
+} from "@/lib/format";
+import {
+  translateCountry,
+  translateIndustry,
+  translateSector,
+} from "@/lib/koreanLabels";
+import type {
+  CompanyDescriptionsMap,
+  ScreenerData,
+} from "@/types/screener";
+
+interface ScreenerClientProps {
+  data: ScreenerData;
+}
+
+const PAGE_SIZE = 50;
+const GEMINI_API_KEY_STORAGE = "us_screener_gemini_api_key";
+
+function getPageNumbers(current: number, total: number): (number | "ellipsis")[] {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages: (number | "ellipsis")[] = [1];
+  const left = Math.max(2, current - 1);
+  const right = Math.min(total - 1, current + 1);
+
+  if (left > 2) pages.push("ellipsis");
+  for (let p = left; p <= right; p += 1) {
+    pages.push(p);
+  }
+  if (right < total - 1) pages.push("ellipsis");
+  pages.push(total);
+  return pages;
+}
+
+export default function ScreenerClient({ data }: ScreenerClientProps) {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageInput, setPageInput] = useState("1");
+  const [activeHoverKey, setActiveHoverKey] = useState<string | null>(null);
+  const [descriptions, setDescriptions] = useState<CompanyDescriptionsMap>({});
+  const [downloadingTickers, setDownloadingTickers] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [apiKey, setApiKey] = useState("");
+  const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
+  const [pendingExportTicker, setPendingExportTicker] = useState<string | null>(
+    null
+  );
+  const [toast, setToast] = useState<{
+    type: "error" | "success";
+    message: string;
+    action?: { label: string; onClick: () => void };
+  } | null>(null);
+  const tableContainerRef = useRef<HTMLDivElement>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem(GEMINI_API_KEY_STORAGE);
+      if (stored && stored.trim()) {
+        setApiKey(stored.trim());
+      }
+    } catch {
+      // Ignore localStorage read errors (e.g. restricted storage contexts).
+    }
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const showToast = (
+    type: "error" | "success",
+    message: string,
+    action?: { label: string; onClick: () => void }
+  ) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ type, message, action });
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+    }, 6000);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/data/company_descriptions.json")
+      .then((res) => (res.ok ? res.json() : {}))
+      .then((json: CompanyDescriptionsMap) => {
+        if (!cancelled && json && typeof json === "object") {
+          setDescriptions(json);
+        }
+      })
+      .catch(() => {
+        // Optional description data; keep table functional on missing/failed fetch.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const filteredStocks = useMemo(() => {
+    const raw = searchQuery.trim().toLowerCase();
+    if (!raw) return data.stocks;
+    const alt = raw.replace(/\./g, "-");
+    return data.stocks.filter((stock) => {
+      const ticker = stock.ticker.toLowerCase();
+      const company = stock.company.toLowerCase();
+      return (
+        ticker.includes(raw) ||
+        ticker.replace(/\./g, "-").includes(alt) ||
+        company.includes(raw)
+      );
+    });
+  }, [data.stocks, searchQuery]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredStocks.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * PAGE_SIZE;
+  const pageStocks = filteredStocks.slice(startIndex, startIndex + PAGE_SIZE);
+  const pageNumbers = getPageNumbers(safePage, totalPages);
+
+  const handleSearchChange = (value: string) => {
+    setSearchQuery(value);
+    setCurrentPage(1);
+    setPageInput("1");
+    setActiveHoverKey(null);
+  };
+
+  const handlePageChange = (page: number) => {
+    const clamped = Math.max(1, Math.min(totalPages, page));
+    setCurrentPage(clamped);
+    setPageInput(String(clamped));
+    setActiveHoverKey(null);
+    tableContainerRef.current?.scrollTo({ top: 0 });
+  };
+
+  const handlePageJumpSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const parsed = Number.parseInt(pageInput.trim(), 10);
+    if (Number.isNaN(parsed)) {
+      setPageInput(String(safePage));
+      return;
+    }
+    handlePageChange(parsed);
+  };
+
+  const handleHoverOpenChange = (hoverKey: string, open: boolean) => {
+    if (open) {
+      setActiveHoverKey(hoverKey);
+    } else {
+      setActiveHoverKey((prev) => (prev === hoverKey ? null : prev));
+    }
+  };
+
+  const handleExportExcel = async (ticker: string, overrideApiKey?: string) => {
+    if (downloadingTickers.has(ticker)) return;
+
+    const keyToUse = (overrideApiKey ?? apiKey).trim();
+    if (!keyToUse) {
+      setPendingExportTicker(ticker);
+      setIsApiKeyModalOpen(true);
+      return;
+    }
+
+    setDownloadingTickers((prev) => {
+      const next = new Set(prev);
+      next.add(ticker);
+      return next;
+    });
+
+    try {
+      const res = await fetch("/api/export-excel", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ticker, apiKey: keyToUse }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        const msg =
+          typeof errBody?.error === "string" && errBody.error.trim()
+            ? errBody.error
+            : `${ticker} 재무제표 엑셀 생성에 실패했습니다.`;
+        if (res.status === 401) {
+          showToast("error", msg, {
+            label: "API 키 수정",
+            onClick: () => {
+              setToast(null);
+              setPendingExportTicker(ticker);
+              setIsApiKeyModalOpen(true);
+            },
+          });
+        } else {
+          showToast("error", msg);
+        }
+        return;
+      }
+
+      const blob = await res.blob();
+      if (blob.size === 0) {
+        showToast("error", `${ticker} 엑셀 파일이 비어 있습니다.`);
+        return;
+      }
+
+      const encodedHeader = res.headers.get("X-File-Name");
+      const fileName = encodedHeader
+        ? decodeURIComponent(encodedHeader)
+        : `${ticker}_10Y_Financials.xlsx`;
+
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = downloadUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(downloadUrl);
+
+      showToast("success", `${fileName} 다운로드가 완료되었습니다.`);
+    } catch {
+      showToast(
+        "error",
+        `${ticker} 재무제표 엑셀 요청 중 네트워크 오류가 발생했습니다.`
+      );
+    } finally {
+      setDownloadingTickers((prev) => {
+        const next = new Set(prev);
+        next.delete(ticker);
+        return next;
+      });
+    }
+  };
+
+  const handleOpenApiKeyModal = () => {
+    setPendingExportTicker(null);
+    setIsApiKeyModalOpen(true);
+  };
+
+  const handleCloseApiKeyModal = () => {
+    setIsApiKeyModalOpen(false);
+    setPendingExportTicker(null);
+  };
+
+  const handleSaveApiKey = (nextKey: string) => {
+    const trimmed = nextKey.trim();
+    if (!trimmed) return;
+    try {
+      window.localStorage.setItem(GEMINI_API_KEY_STORAGE, trimmed);
+    } catch {
+      // Continue with in-memory key if localStorage is restricted.
+    }
+    setApiKey(trimmed);
+    const queuedTicker = pendingExportTicker;
+    setIsApiKeyModalOpen(false);
+    setPendingExportTicker(null);
+
+    if (queuedTicker) {
+      void handleExportExcel(queuedTicker, trimmed);
+    } else {
+      showToast("success", "Gemini API 키가 브라우저에 저장되었습니다.");
+    }
+  };
+
+  const handleDeleteApiKey = () => {
+    try {
+      window.localStorage.removeItem(GEMINI_API_KEY_STORAGE);
+    } catch {
+      // Ignore storage removal errors.
+    }
+    setApiKey("");
+    setIsApiKeyModalOpen(false);
+    setPendingExportTicker(null);
+    showToast("success", "저장된 Gemini API 키가 삭제되었습니다.");
+  };
+
+  const hasApiKey = apiKey.trim().length > 0;
+  const isFiltered = searchQuery.trim().length > 0;
+  const showingFrom = filteredStocks.length === 0 ? 0 : startIndex + 1;
+  const showingTo = startIndex + pageStocks.length;
+
+  return (
+    <div className="min-h-screen bg-white text-slate-900">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-[1440px] flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="h-5 w-5 text-[#1d68b8]" />
+              <h1 className="text-lg font-bold tracking-tight text-slate-900">
+                미국 상장기업 10년 매출 스크리너
+              </h1>
+            </div>
+            <div className="flex items-center gap-3 text-xs text-slate-500">
+              <span>기준일 {formatUpdatedAt(data.updatedAt)}</span>
+              <span className="text-slate-300">|</span>
+              <span className="tabular-nums">
+                {isFiltered ? (
+                  <>
+                    총 {data.totalCount.toLocaleString()}개 중{" "}
+                    <strong className="font-semibold text-[#1d68b8]">
+                      {filteredStocks.length.toLocaleString()}
+                    </strong>
+                    개 표시
+                  </>
+                ) : (
+                  <>
+                    총{" "}
+                    <strong className="font-semibold text-[#1d68b8]">
+                      {data.totalCount.toLocaleString()}
+                    </strong>
+                    개 기업
+                  </>
+                )}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <div className="relative flex-1 sm:w-72">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => handleSearchChange(e.target.value)}
+                placeholder="티커 또는 기업명 검색..."
+                aria-label="티커 또는 기업명 검색"
+                className="w-full rounded-md border border-slate-300 bg-white py-1.5 pl-9 pr-8 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#1d68b8] focus:outline-none focus:ring-2 focus:ring-[#1d68b8]/15"
+              />
+              {isFiltered && (
+                <button
+                  type="button"
+                  onClick={() => handleSearchChange("")}
+                  aria-label="검색어 지우기"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleOpenApiKeyModal}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                hasApiKey
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100/70"
+                  : "border-slate-300 bg-white text-slate-700 hover:border-[#1d68b8]/40 hover:bg-[#f1f6fc] hover:text-[#1d68b8]"
+              }`}
+            >
+              <KeyRound
+                className={`h-3.5 w-3.5 ${
+                  hasApiKey ? "text-emerald-600" : "text-slate-500"
+                }`}
+              />
+              {hasApiKey && (
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 rounded-full bg-emerald-500"
+                />
+              )}
+              <span>{hasApiKey ? "API 키 등록됨" : "API 키 설정"}</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1440px] px-4 py-4 sm:px-6">
+        <div
+          ref={tableContainerRef}
+          className="max-h-[calc(100vh-152px)] overflow-auto rounded-lg border border-slate-200 bg-white"
+        >
+          <table className="w-full min-w-[1180px] border-collapse text-left text-[12.5px]">
+            <thead className="sticky top-0 z-10 bg-white text-[11.5px] font-semibold text-slate-500 whitespace-nowrap shadow-[inset_0_-1px_0_0_#e2e8f0]">
+              <tr>
+                <th className="w-11 px-2 py-2.5 text-right">순위</th>
+                <th className="w-[68px] px-2 py-2.5">티커</th>
+                <th className="min-w-[145px] px-2 py-2.5">기업명</th>
+                <th className="w-[84px] px-2 py-2.5 text-right">시가총액</th>
+                <th className="w-[82px] px-2 py-2.5 text-right">주가</th>
+                <th className="w-[72px] px-2 py-2.5">국가</th>
+                <th className="w-[76px] px-2 py-2.5">섹터</th>
+                <th className="min-w-[120px] px-2 py-2.5">산업</th>
+                <th className="w-[88px] px-2 py-2.5 text-right">매출액</th>
+                <th className="w-[88px] px-2 py-2.5 text-right">순이익</th>
+                <th className="w-[88px] px-2 py-2.5 text-right">총자산</th>
+                <th className="w-[88px] px-2 py-2.5 text-right">총부채</th>
+                <th className="w-[82px] px-2 py-2.5 text-center">재무제표</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {pageStocks.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={13}
+                    className="px-4 py-14 text-center text-sm text-slate-500"
+                  >
+                    <p>
+                      &ldquo;{searchQuery.trim()}&rdquo;에 해당하는 기업이
+                      없습니다.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleSearchChange("")}
+                      className="mt-2 inline-flex items-center rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      검색 초기화
+                    </button>
+                  </td>
+                </tr>
+              ) : (
+                pageStocks.map((stock) => {
+                  const isActiveRow =
+                    activeHoverKey?.startsWith(`${stock.ticker}:`) ?? false;
+                  const countryKo = translateCountry(stock.country);
+                  const sectorKo = translateSector(stock.sector);
+                  const industryKo = translateIndustry(stock.industry);
+
+                  const metrics: {
+                    key: MetricKey;
+                    latest: number | null;
+                    history: typeof stock.revenueHistory;
+                    padClass: string;
+                  }[] = [
+                    {
+                      key: "revenue",
+                      latest: stock.latestRevenue,
+                      history: stock.revenueHistory,
+                      padClass: "px-2",
+                    },
+                    {
+                      key: "netIncome",
+                      latest: stock.latestNetIncome,
+                      history: stock.netIncomeHistory,
+                      padClass: "px-2",
+                    },
+                    {
+                      key: "totalAssets",
+                      latest: stock.latestTotalAssets,
+                      history: stock.assetsHistory,
+                      padClass: "px-2",
+                    },
+                    {
+                      key: "totalLiabilities",
+                      latest: stock.latestTotalLiabilities,
+                      history: stock.liabilitiesHistory,
+                      padClass: "px-2",
+                    },
+                  ];
+                  const isDownloading = downloadingTickers.has(stock.ticker);
+
+                  return (
+                    <tr
+                      key={stock.ticker}
+                      className={`transition-colors ${
+                        isActiveRow
+                          ? "bg-[#e8f1fb]"
+                          : "bg-white hover:bg-[#f1f6fc]"
+                      }`}
+                    >
+                      <td className="px-2 py-2 text-right text-xs text-slate-400 tabular-nums">
+                        {stock.rank.toLocaleString()}
+                      </td>
+                      <td className="px-2 py-2 font-bold text-[#1d68b8] whitespace-nowrap">
+                        {stock.ticker}
+                      </td>
+                      <td className="px-2 py-2 text-slate-800">
+                        <CompanyHoverCell
+                          ticker={stock.ticker}
+                          company={stock.company}
+                          countryKo={countryKo}
+                          sectorKo={sectorKo}
+                          industryKo={industryKo}
+                          description={descriptions[stock.ticker]}
+                          isOpen={activeHoverKey === `${stock.ticker}:company`}
+                          onOpenChange={(open) =>
+                            handleHoverOpenChange(
+                              `${stock.ticker}:company`,
+                              open
+                            )
+                          }
+                        />
+                      </td>
+                      <td className="px-2 py-2 text-right font-medium text-slate-800 tabular-nums whitespace-nowrap">
+                        {formatMarketCap(stock.marketCap)}
+                      </td>
+                      <td className="px-2 py-2 text-right text-slate-800 tabular-nums whitespace-nowrap">
+                        {formatPrice(stock.price)}
+                      </td>
+                      <td
+                        className="max-w-[76px] truncate px-2 py-2 text-slate-700"
+                        title={countryKo}
+                      >
+                        {countryKo}
+                      </td>
+                      <td
+                        className="max-w-[82px] truncate px-2 py-2 text-slate-700"
+                        title={sectorKo}
+                      >
+                        {sectorKo}
+                      </td>
+                      <td
+                        className="max-w-[150px] truncate px-2 py-2 text-slate-600"
+                        title={industryKo}
+                      >
+                        {industryKo}
+                      </td>
+                      {metrics.map((m) => {
+                        const hoverKey = `${stock.ticker}:${m.key}`;
+                        return (
+                          <td
+                            key={m.key}
+                            className={`${m.padClass} py-2 text-right whitespace-nowrap`}
+                          >
+                            <MetricHoverCell
+                              ticker={stock.ticker}
+                              company={stock.company}
+                              currency={stock.currency}
+                              metricKey={m.key}
+                              latestValue={m.latest}
+                              history={m.history}
+                              isOpen={activeHoverKey === hoverKey}
+                              onOpenChange={(open) =>
+                                handleHoverOpenChange(hoverKey, open)
+                              }
+                            />
+                          </td>
+                        );
+                      })}
+                      <td className="px-2 py-1.5 text-center whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => handleExportExcel(stock.ticker)}
+                          disabled={isDownloading}
+                          aria-label={`${stock.ticker} 10년 재무제표 엑셀 다운로드`}
+                          className={`inline-flex items-center justify-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                            isDownloading
+                              ? "cursor-wait border-blue-200 bg-blue-50 text-[#1d68b8]"
+                              : "border-slate-200 bg-white text-slate-700 hover:border-[#1d68b8]/40 hover:bg-[#f1f6fc] hover:text-[#1d68b8]"
+                          }`}
+                        >
+                          {isDownloading ? (
+                            <>
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              <span>생성 중</span>
+                            </>
+                          ) : (
+                            <>
+                              <FileSpreadsheet className="h-3.5 w-3.5 text-[#16a34a]" />
+                              <span>엑셀</span>
+                            </>
+                          )}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="mt-4 flex flex-col items-center justify-between gap-3 text-xs text-slate-500 sm:flex-row">
+          <div className="tabular-nums">
+            총{" "}
+            <span className="font-medium text-slate-700">
+              {filteredStocks.length.toLocaleString()}
+            </span>
+            개 중{" "}
+            <span className="font-medium text-slate-700">
+              {showingFrom.toLocaleString()}&ndash;{showingTo.toLocaleString()}
+            </span>{" "}
+            표시
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <nav
+              aria-label="페이지네이션"
+              className="flex items-center gap-1 select-none"
+            >
+              <button
+                type="button"
+                onClick={() => handlePageChange(safePage - 1)}
+                disabled={safePage <= 1}
+                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                이전
+              </button>
+
+              {pageNumbers.map((item, idx) =>
+                item === "ellipsis" ? (
+                  <span
+                    key={`ellipsis-${idx}`}
+                    className="px-1.5 py-1 text-slate-400"
+                  >
+                    &hellip;
+                  </span>
+                ) : (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() => handlePageChange(item)}
+                    aria-current={item === safePage ? "page" : undefined}
+                    className={`min-w-[32px] rounded border px-2 py-1.5 text-xs font-medium tabular-nums transition-colors ${
+                      item === safePage
+                        ? "border-[#1d68b8] bg-[#1d68b8] text-white"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    {item}
+                  </button>
+                )
+              )}
+
+              <button
+                type="button"
+                onClick={() => handlePageChange(safePage + 1)}
+                disabled={safePage >= totalPages}
+                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                다음
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </nav>
+
+            {totalPages > 7 && (
+              <form
+                onSubmit={handlePageJumpSubmit}
+                className="flex items-center gap-1.5 border-l border-slate-200 pl-2"
+              >
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={pageInput}
+                  onChange={(e) =>
+                    setPageInput(e.target.value.replace(/[^0-9]/g, ""))
+                  }
+                  aria-label="이동할 페이지 번호"
+                  className="w-12 rounded border border-slate-200 bg-white px-2 py-1 text-center text-xs text-slate-700 tabular-nums focus:border-[#1d68b8] focus:outline-none"
+                />
+                <span className="text-slate-400 tabular-nums">
+                  / {totalPages}
+                </span>
+                <button
+                  type="submit"
+                  className="rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  이동
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      </main>
+
+      {toast && (
+        <div
+          role="alert"
+          className={`fixed bottom-5 right-5 z-50 flex max-w-md items-start gap-2.5 rounded-lg border px-4 py-3 text-xs shadow-lg ${
+            toast.type === "error"
+              ? "border-red-200 bg-red-50 text-red-800"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          }`}
+        >
+          <div className="flex-1 space-y-2">
+            <p className="leading-relaxed">{toast.message}</p>
+            {toast.action && (
+              <button
+                type="button"
+                onClick={toast.action.onClick}
+                className="inline-flex items-center rounded border border-red-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-100/60"
+              >
+                {toast.action.label}
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="알림 닫기"
+            className="shrink-0 rounded p-0.5 opacity-70 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      <ApiKeyModal
+        isOpen={isApiKeyModalOpen}
+        currentApiKey={apiKey}
+        pendingTicker={pendingExportTicker}
+        onClose={handleCloseApiKeyModal}
+        onSave={handleSaveApiKey}
+        onDelete={handleDeleteApiKey}
+      />
+    </div>
+  );
+}
