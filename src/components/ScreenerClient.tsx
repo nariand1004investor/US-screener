@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import ApiKeyModal from "@/components/ApiKeyModal";
 import CompanyHoverCell from "@/components/CompanyHoverCell";
+import DividendHoverCell from "@/components/DividendHoverCell";
 import MetricHoverCell, { type MetricKey } from "@/components/MetricHoverCell";
 import {
   formatMarketCap,
@@ -30,7 +31,85 @@ import {
 import type {
   CompanyDescriptionsMap,
   ScreenerData,
+  StockItem,
 } from "@/types/screener";
+
+type SortKey =
+  | "marketCap"
+  | "per"
+  | "dividendYield"
+  | "latestRevenue"
+  | "latestNetIncome"
+  | "latestTotalAssets"
+  | "latestTotalLiabilities";
+
+type SortDir = "asc" | "desc";
+
+interface SortConfig {
+  key: SortKey;
+  dir: SortDir;
+}
+
+const DEFAULT_SORT: SortConfig = { key: "marketCap", dir: "desc" };
+const HEADER_METRIC_TOOLTIP = "직전 연간(10-K/20-F) 기준 · 매일 시총 반영 자동 갱신";
+
+function getSortableValue(
+  stock: StockItem,
+  key: SortKey,
+  fxRates?: Record<string, number>
+): number | null {
+  if (key === "marketCap") {
+    return Number.isFinite(stock.marketCap) && stock.marketCap > 0
+      ? stock.marketCap
+      : null;
+  }
+  if (key === "per") {
+    const val = stock.per;
+    return typeof val === "number" && Number.isFinite(val) && val > 0
+      ? val
+      : null;
+  }
+  if (key === "dividendYield") {
+    const val = stock.dividendYield;
+    return typeof val === "number" && Number.isFinite(val) && val > 0
+      ? val
+      : null;
+  }
+  const raw = stock[key];
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+  const cur = (stock.currency || "USD").trim().toUpperCase();
+  if (cur === "USD") return raw;
+  const rate = fxRates?.[cur];
+  if (typeof rate === "number" && Number.isFinite(rate) && rate > 0) {
+    return raw / rate;
+  }
+  return raw;
+}
+
+function formatPerCell(per: number | null | undefined, latestNetIncome: number | null) {
+  if (typeof per !== "number" || !Number.isFinite(per) || per <= 0) {
+    return {
+      text: "-",
+      isNull: true,
+      title:
+        latestNetIncome !== null && latestNetIncome <= 0
+          ? "직전 연간 적자"
+          : undefined,
+    };
+  }
+  if (per > 999) {
+    return {
+      text: "999+",
+      isNull: false,
+      title: `실제 PER: ${per.toFixed(1)}배`,
+    };
+  }
+  return {
+    text: `${per.toFixed(1)}배`,
+    isNull: false,
+    title: undefined,
+  };
+}
 
 interface ScreenerClientProps {
   data: ScreenerData;
@@ -58,6 +137,7 @@ function getPageNumbers(current: number, total: number): (number | "ellipsis")[]
 
 export default function ScreenerClient({ data }: ScreenerClientProps) {
   const [searchQuery, setSearchQuery] = useState("");
+  const [sortConfig, setSortConfig] = useState<SortConfig>(DEFAULT_SORT);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageInput, setPageInput] = useState("1");
   const [activeHoverKey, setActiveHoverKey] = useState<string | null>(null);
@@ -142,11 +222,51 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     });
   }, [data.stocks, searchQuery]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredStocks.length / PAGE_SIZE));
+  const sortedStocks = useMemo(() => {
+    const list = [...filteredStocks];
+    list.sort((a, b) => {
+      const aVal = getSortableValue(a, sortConfig.key, data.fxRates);
+      const bVal = getSortableValue(b, sortConfig.key, data.fxRates);
+      if (aVal === null && bVal === null) return a.rank - b.rank;
+      if (aVal === null) return 1;
+      if (bVal === null) return -1;
+      if (aVal !== bVal) {
+        return sortConfig.dir === "asc" ? aVal - bVal : bVal - aVal;
+      }
+      return a.rank - b.rank;
+    });
+    return list;
+  }, [filteredStocks, sortConfig, data.fxRates]);
+
+  const totalPages = Math.max(1, Math.ceil(sortedStocks.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
   const startIndex = (safePage - 1) * PAGE_SIZE;
-  const pageStocks = filteredStocks.slice(startIndex, startIndex + PAGE_SIZE);
+  const pageStocks = sortedStocks.slice(startIndex, startIndex + PAGE_SIZE);
   const pageNumbers = getPageNumbers(safePage, totalPages);
+
+  const handleSortClick = (key: SortKey) => {
+    setSortConfig((prev) => {
+      if (key === "marketCap") {
+        if (prev.key !== "marketCap") return { key: "marketCap", dir: "desc" };
+        return {
+          key: "marketCap",
+          dir: prev.dir === "desc" ? "asc" : "desc",
+        };
+      }
+      if (prev.key !== key) {
+        return { key, dir: key === "per" ? "asc" : "desc" };
+      }
+      if (key === "per") {
+        return prev.dir === "asc" ? { key, dir: "desc" } : DEFAULT_SORT;
+      }
+      return prev.dir === "desc" ? { key, dir: "asc" } : DEFAULT_SORT;
+    });
+    setCurrentPage(1);
+    setPageInput("1");
+    setActiveHoverKey(null);
+    setExcelMenu(null);
+    tableContainerRef.current?.scrollTo({ top: 0 });
+  };
 
   const handleSearchChange = (value: string) => {
     setSearchQuery(value);
@@ -379,8 +499,59 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
 
   const hasApiKey = apiKey.trim().length > 0;
   const isFiltered = searchQuery.trim().length > 0;
-  const showingFrom = filteredStocks.length === 0 ? 0 : startIndex + 1;
+  const showingFrom = sortedStocks.length === 0 ? 0 : startIndex + 1;
   const showingTo = startIndex + pageStocks.length;
+
+  const renderSortableHeader = (
+    key: SortKey,
+    label: string,
+    thClassName: string,
+    tooltipText?: string
+  ) => {
+    const isActive = sortConfig.key === key;
+    const ariaSort = isActive
+      ? sortConfig.dir === "asc"
+        ? "ascending"
+        : "descending"
+      : "none";
+
+    return (
+      <th className={thClassName} aria-sort={ariaSort}>
+        <div className="group relative inline-flex items-center justify-end">
+          <button
+            type="button"
+            onClick={() => handleSortClick(key)}
+            title={tooltipText}
+            className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 -mx-1 transition-colors focus:outline-none ${
+              isActive
+                ? "font-bold text-[#1d68b8]"
+                : "text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            }`}
+          >
+            <span>{label}</span>
+            <span
+              aria-hidden="true"
+              className={`text-[10px] leading-none ${
+                isActive
+                  ? "text-[#1d68b8]"
+                  : "text-slate-400 opacity-0 transition-opacity group-hover:opacity-100"
+              }`}
+            >
+              {isActive ? (sortConfig.dir === "asc" ? "▲" : "▼") : "⇅"}
+            </span>
+          </button>
+          {tooltipText && (
+            <div
+              role="tooltip"
+              className="pointer-events-none absolute right-0 top-full z-30 mt-1.5 hidden w-max max-w-[235px] whitespace-normal rounded-md border border-slate-200 bg-slate-900 px-2.5 py-1.5 text-left text-[11px] font-normal leading-snug text-white shadow-lg group-hover:block"
+            >
+              {tooltipText}
+            </div>
+          )}
+        </div>
+      </th>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-white text-slate-900">
@@ -499,29 +670,62 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
           ref={tableContainerRef}
           className="max-h-[calc(100vh-152px)] overflow-auto rounded-lg border border-slate-200 bg-white"
         >
-          <table className="w-full min-w-[1180px] border-collapse text-left text-[12.5px]">
-            <thead className="sticky top-0 z-10 bg-white text-[11.5px] font-semibold text-slate-500 whitespace-nowrap shadow-[inset_0_-1px_0_0_#e2e8f0]">
+          <table className="w-full min-w-[1100px] border-collapse text-left text-[12.5px]">
+            <thead className="sticky top-0 z-20 bg-white text-[11.5px] font-semibold text-slate-500 whitespace-nowrap shadow-[inset_0_-1px_0_0_#e2e8f0]">
               <tr>
-                <th className="w-11 px-2 py-2.5 text-right">순위</th>
-                <th className="w-[68px] px-2 py-2.5">티커</th>
-                <th className="min-w-[145px] px-2 py-2.5">기업명</th>
-                <th className="w-[84px] px-2 py-2.5 text-right">시가총액</th>
-                <th className="w-[82px] px-2 py-2.5 text-right">주가</th>
-                <th className="w-[72px] px-2 py-2.5">국가</th>
-                <th className="w-[76px] px-2 py-2.5">섹터</th>
-                <th className="min-w-[120px] px-2 py-2.5">산업</th>
-                <th className="w-[88px] px-2 py-2.5 text-right">매출액</th>
-                <th className="w-[88px] px-2 py-2.5 text-right">순이익</th>
-                <th className="w-[88px] px-2 py-2.5 text-right">총자산</th>
-                <th className="w-[88px] px-2 py-2.5 text-right">총부채</th>
-                <th className="w-[82px] px-2 py-2.5 text-center">재무제표</th>
+                <th className="w-10 px-1.5 py-2.5 text-right">순위</th>
+                <th className="w-[60px] px-1.5 py-2.5">티커</th>
+                <th className="min-w-[138px] px-1.5 py-2.5">기업명</th>
+                {renderSortableHeader(
+                  "marketCap",
+                  "시가총액",
+                  "w-[88px] px-1.5 py-2.5 text-right"
+                )}
+                {renderSortableHeader(
+                  "per",
+                  "PER",
+                  "w-[64px] px-1.5 py-2.5 text-right",
+                  HEADER_METRIC_TOOLTIP
+                )}
+                {renderSortableHeader(
+                  "dividendYield",
+                  "배당률",
+                  "w-[66px] px-1.5 py-2.5 text-right",
+                  HEADER_METRIC_TOOLTIP
+                )}
+                <th className="w-[58px] px-1.5 py-2.5">국가</th>
+                <th className="w-[66px] px-1.5 py-2.5">섹터</th>
+                <th className="min-w-[106px] px-1.5 py-2.5">산업</th>
+                {renderSortableHeader(
+                  "latestRevenue",
+                  "매출액",
+                  "w-[80px] px-1.5 py-2.5 text-right"
+                )}
+                {renderSortableHeader(
+                  "latestNetIncome",
+                  "순이익",
+                  "w-[80px] px-1.5 py-2.5 text-right"
+                )}
+                {renderSortableHeader(
+                  "latestTotalAssets",
+                  "총자산",
+                  "w-[80px] px-1.5 py-2.5 text-right"
+                )}
+                {renderSortableHeader(
+                  "latestTotalLiabilities",
+                  "총부채",
+                  "w-[80px] px-1.5 py-2.5 text-right"
+                )}
+                <th className="w-[74px] px-1.5 py-2.5 text-center">
+                  재무제표
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {pageStocks.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={13}
+                    colSpan={14}
                     className="px-4 py-14 text-center text-sm text-slate-500"
                   >
                     <p>
@@ -555,28 +759,32 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                       key: "revenue",
                       latest: stock.latestRevenue,
                       history: stock.revenueHistory,
-                      padClass: "px-2",
+                      padClass: "px-1.5",
                     },
                     {
                       key: "netIncome",
                       latest: stock.latestNetIncome,
                       history: stock.netIncomeHistory,
-                      padClass: "px-2",
+                      padClass: "px-1.5",
                     },
                     {
                       key: "totalAssets",
                       latest: stock.latestTotalAssets,
                       history: stock.assetsHistory,
-                      padClass: "px-2",
+                      padClass: "px-1.5",
                     },
                     {
                       key: "totalLiabilities",
                       latest: stock.latestTotalLiabilities,
                       history: stock.liabilitiesHistory,
-                      padClass: "px-2",
+                      padClass: "px-1.5",
                     },
                   ];
                   const isDownloading = downloadingTickers.has(stock.ticker);
+                  const perDisplay = formatPerCell(
+                    stock.per,
+                    stock.latestNetIncome
+                  );
 
                   return (
                     <tr
@@ -587,13 +795,13 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                           : "bg-white hover:bg-[#f1f6fc]"
                       }`}
                     >
-                      <td className="px-2 py-2 text-right text-xs text-slate-400 tabular-nums">
+                      <td className="px-1.5 py-2 text-right text-xs text-slate-400 tabular-nums">
                         {stock.rank.toLocaleString()}
                       </td>
-                      <td className="px-2 py-2 font-bold text-[#1d68b8] whitespace-nowrap">
+                      <td className="px-1.5 py-2 font-bold text-[#1d68b8] whitespace-nowrap">
                         {stock.ticker}
                       </td>
-                      <td className="px-2 py-2 text-slate-800">
+                      <td className="px-1.5 py-2 text-slate-800">
                         <CompanyHoverCell
                           ticker={stock.ticker}
                           company={stock.company}
@@ -610,26 +818,54 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                           }
                         />
                       </td>
-                      <td className="px-2 py-2 text-right font-medium text-slate-800 tabular-nums whitespace-nowrap">
-                        {formatMarketCap(stock.marketCap)}
-                      </td>
-                      <td className="px-2 py-2 text-right text-slate-800 tabular-nums whitespace-nowrap">
-                        {formatPrice(stock.price)}
+                      <td className="px-1.5 py-1.5 text-right tabular-nums whitespace-nowrap">
+                        <div className="font-medium leading-tight text-slate-800">
+                          {formatMarketCap(stock.marketCap)}
+                        </div>
+                        <div className="mt-0.5 text-[11px] leading-tight text-slate-400">
+                          {formatPrice(stock.price)}
+                        </div>
                       </td>
                       <td
-                        className="max-w-[76px] truncate px-2 py-2 text-slate-700"
+                        className={`px-1.5 py-2 text-right tabular-nums whitespace-nowrap ${
+                          perDisplay.isNull
+                            ? "text-slate-400"
+                            : "text-slate-800"
+                        }`}
+                        title={perDisplay.title}
+                      >
+                        {perDisplay.text}
+                      </td>
+                      <td className="px-1.5 py-2 text-right whitespace-nowrap">
+                        <DividendHoverCell
+                          ticker={stock.ticker}
+                          company={stock.company}
+                          currency={stock.currency}
+                          dividendYield={stock.dividendYield}
+                          history={stock.dividendsHistory}
+                          isOpen={activeHoverKey === `${stock.ticker}:dividend`}
+                          onOpenChange={(open) =>
+                            handleHoverOpenChange(
+                              `${stock.ticker}:dividend`,
+                              open
+                            )
+                          }
+                        />
+                      </td>
+                      <td
+                        className="max-w-[58px] truncate px-1.5 py-2 text-slate-700"
                         title={countryKo}
                       >
                         {countryKo}
                       </td>
                       <td
-                        className="max-w-[82px] truncate px-2 py-2 text-slate-700"
+                        className="max-w-[66px] truncate px-1.5 py-2 text-slate-700"
                         title={sectorKo}
                       >
                         {sectorKo}
                       </td>
                       <td
-                        className="max-w-[150px] truncate px-2 py-2 text-slate-600"
+                        className="max-w-[122px] truncate px-1.5 py-2 text-slate-600"
                         title={industryKo}
                       >
                         {industryKo}
@@ -656,7 +892,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                           </td>
                         );
                       })}
-                      <td className="px-2 py-1.5 text-center whitespace-nowrap">
+                      <td className="px-1.5 py-1.5 text-center whitespace-nowrap">
                         <button
                           type="button"
                           data-excel-menu-trigger="true"
@@ -698,7 +934,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
           <div className="tabular-nums">
             총{" "}
             <span className="font-medium text-slate-700">
-              {filteredStocks.length.toLocaleString()}
+              {sortedStocks.length.toLocaleString()}
             </span>
             개 중{" "}
             <span className="font-medium text-slate-700">

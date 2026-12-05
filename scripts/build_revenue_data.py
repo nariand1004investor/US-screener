@@ -131,6 +131,15 @@ MINORITY_INTEREST_TAG = ("us-gaap", "MinorityInterest")
 PARTNERS_CAPITAL_TAG = ("us-gaap", "PartnersCapital")
 IFRS_EQUITY_TAG = ("ifrs-full", "Equity")
 
+DIVIDENDS_TAG_PRIORITY: list[tuple[str, str]] = [
+    ("us-gaap", "PaymentsOfDividendsCommonStock"),
+    ("us-gaap", "PaymentsOfDividends"),
+    ("us-gaap", "PaymentsOfOrdinaryDividends"),
+    ("ifrs-full", "DividendsPaidClassifiedAsFinancingActivities"),
+    ("ifrs-full", "DividendsPaid"),
+    ("ifrs-full", "DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities"),
+]
+
 BALANCE_SHEET_SCAN_TAGS: list[tuple[str, str]] = [
     *ASSETS_TAG_PRIORITY,
     *LIABILITIES_DIRECT_TAGS,
@@ -625,6 +634,55 @@ def extract_annual_net_income(
     return chosen_currency, history[-1]["value"], history
 
 
+def extract_annual_dividends(
+    facts_root: dict[str, Any],
+    preferred_currency: str | None,
+    latest_stmt_year: str | None,
+) -> tuple[str | None, int | None, list[dict[str, Any]]]:
+    """Extract up to 10 years of annual cash dividends paid (normalized to abs positive)."""
+    candidates, years_by_currency = collect_duration_candidates(
+        facts_root, DIVIDENDS_TAG_PRIORITY, positive_only=False
+    )
+    if not years_by_currency:
+        return None, None, []
+
+    if preferred_currency:
+        if preferred_currency not in years_by_currency:
+            return None, None, []
+        chosen_currency = preferred_currency
+    else:
+        chosen_currency = choose_currency(years_by_currency)
+
+    all_years = sorted(years_by_currency[chosen_currency])
+    raw_by_year: dict[str, int] = {}
+    for year in all_years:
+        for tag_key in DIVIDENDS_TAG_PRIORITY:
+            entry = candidates.get(tag_key, {}).get(chosen_currency, {}).get(year)
+            if entry is not None:
+                raw_by_year[year] = abs(entry[1])
+                break
+
+    positive_history = [
+        {"year": year, "value": raw_by_year[year]}
+        for year in sorted(raw_by_year.keys())
+        if raw_by_year[year] > 0
+    ][-10:]
+
+    if not positive_history:
+        return chosen_currency, None, []
+
+    if latest_stmt_year is not None:
+        if raw_by_year.get(latest_stmt_year) == 0:
+            return chosen_currency, None, []
+        try:
+            if int(positive_history[-1]["year"]) < int(latest_stmt_year) - 1:
+                return chosen_currency, None, []
+        except ValueError:
+            pass
+
+    return chosen_currency, positive_history[-1]["value"], positive_history
+
+
 def collect_instant_candidates(
     facts_root: dict[str, Any],
     tag_list: list[tuple[str, str]],
@@ -856,7 +914,7 @@ def extract_balance_sheet_metrics(
 
 
 def extract_all_financials(facts_json: dict[str, Any]) -> dict[str, Any]:
-    """Extract Revenue, Net Income, Total Assets, and Total Liabilities with unified currency."""
+    """Extract Revenue, Net Income, Total Assets, Total Liabilities, and Cash Dividends."""
     empty_result: dict[str, Any] = {
         "currency": None,
         "latestRevenue": None,
@@ -867,6 +925,8 @@ def extract_all_financials(facts_json: dict[str, Any]) -> dict[str, Any]:
         "assetsHistory": [],
         "latestTotalLiabilities": None,
         "liabilitiesHistory": [],
+        "latestDividendsPaid": None,
+        "dividendsHistory": [],
     }
     facts_root = facts_json.get("facts")
     if not isinstance(facts_root, dict):
@@ -889,6 +949,20 @@ def extract_all_financials(facts_json: dict[str, Any]) -> dict[str, Any]:
             facts_root, preferred_currency=unified_currency
         )
 
+    stmt_years = [
+        h[-1]["year"]
+        for h in (rev_history, ni_history, assets_history)
+        if h
+    ]
+    latest_stmt_year = max(stmt_years) if stmt_years else None
+    div_currency, latest_div, div_history = extract_annual_dividends(
+        facts_root,
+        preferred_currency=unified_currency,
+        latest_stmt_year=latest_stmt_year,
+    )
+    if unified_currency is None and div_currency is not None:
+        unified_currency = div_currency
+
     return {
         "currency": unified_currency,
         "latestRevenue": latest_rev,
@@ -899,6 +973,8 @@ def extract_all_financials(facts_json: dict[str, Any]) -> dict[str, Any]:
         "assetsHistory": assets_history,
         "latestTotalLiabilities": latest_liab,
         "liabilitiesHistory": liab_history,
+        "latestDividendsPaid": latest_div,
+        "dividendsHistory": div_history,
     }
 
 
@@ -978,6 +1054,7 @@ def main() -> None:
     ni_extracted = 0
     assets_extracted = 0
     liab_extracted = 0
+    div_extracted = 0
     cik_extracted_cache: dict[str, dict[str, Any]] = {}
     output_stocks: list[dict[str, Any]] = []
     extract_start = time.monotonic()
@@ -997,6 +1074,8 @@ def main() -> None:
             "assetsHistory": [],
             "latestTotalLiabilities": None,
             "liabilitiesHistory": [],
+            "latestDividendsPaid": None,
+            "dividendsHistory": [],
         }
 
         try:
@@ -1024,6 +1103,8 @@ def main() -> None:
             assets_extracted += 1
         if financials["liabilitiesHistory"]:
             liab_extracted += 1
+        if financials["dividendsHistory"]:
+            div_extracted += 1
 
         output_stocks.append(
             {
@@ -1032,6 +1113,8 @@ def main() -> None:
                 "company": stock["company"],
                 "marketCap": stock["marketCap"],
                 "price": stock["price"],
+                "per": None,
+                "dividendYield": None,
                 "country": stock["country"],
                 "sector": stock["sector"],
                 "industry": stock["industry"],
@@ -1044,6 +1127,8 @@ def main() -> None:
                 "assetsHistory": financials["assetsHistory"],
                 "latestTotalLiabilities": financials["latestTotalLiabilities"],
                 "liabilitiesHistory": financials["liabilitiesHistory"],
+                "latestDividendsPaid": financials["latestDividendsPaid"],
+                "dividendsHistory": financials["dividendsHistory"],
             }
         )
 
@@ -1080,6 +1165,7 @@ def main() -> None:
     print(f"Net Income         : {pct_str(ni_extracted)}")
     print(f"Total Assets       : {pct_str(assets_extracted)}")
     print(f"Total Liabilities  : {pct_str(liab_extracted)}")
+    print(f"Dividends Paid     : {pct_str(div_extracted)}")
     print(
         f"Errors: {stats['errors']} | Skipped cache misses: {stats['cache_misses_skipped']} | "
         f"Elapsed: {em:02d}:{es:02d}"

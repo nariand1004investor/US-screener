@@ -18,6 +18,8 @@ export interface StockItem {
   company: string;
   marketCap: number;
   price: number | null;
+  per?: number | null;
+  dividendYield?: number | null;
   country: string;
   sector: string;
   industry: string;
@@ -30,10 +32,14 @@ export interface StockItem {
   assetsHistory: MetricPoint[];
   latestTotalLiabilities: number | null;
   liabilitiesHistory: MetricPoint[];
+  latestDividendsPaid?: number | null;
+  dividendsHistory?: MetricPoint[];
 }
 
 export interface ScreenerData {
   updatedAt: string;
+  fxUpdatedAt?: string | null;
+  fxRates?: Record<string, number>;
   totalCount: number;
   stocks: StockItem[];
 }

@@ -1,4 +1,4 @@
-"""Lightweight daily updater for US screener marketCap, price, rank, and updatedAt.
+"""Lightweight daily updater for US screener marketCap, price, PER, dividendYield, rank, and updatedAt.
 
 Runs standalone (without .cache/sec_facts/) in GitHub Actions or locally via:
     python scripts/update_market_cap.py
@@ -34,6 +34,10 @@ DATA_PATH = Path("public/data/revenue_screener.json")
 NASDAQ_SCREENER_URL = (
     "https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=10000&download=true"
 )
+FX_RATE_URLS = (
+    "https://open.er-api.com/v6/latest/USD",
+    "https://api.exchangerate-api.com/v4/latest/USD",
+)
 NASDAQ_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -45,10 +49,17 @@ NASDAQ_HEADERS = {
     "Origin": "https://www.nasdaq.com",
     "Referer": "https://www.nasdaq.com/",
 }
+FX_HEADERS = {
+    "User-Agent": NASDAQ_HEADERS["User-Agent"],
+    "Accept": "application/json",
+    "Accept-Encoding": "gzip, deflate",
+}
 
 MAX_RETRIES = 3
 REQUEST_TIMEOUT_SEC = 30
+FX_TIMEOUT_SEC = 15
 KEY_MEGA_CAP_TICKERS = ("AAPL", "MSFT", "NVDA", "AMZN", "GOOGL")
+MAX_VALID_DIVIDEND_YIELD_PCT = 50.0
 
 
 def parse_number(raw: Any) -> float | None:
@@ -83,6 +94,30 @@ def ticker_lookup_candidates(ticker: str) -> list[str]:
     return candidates
 
 
+def _get_json(url: str, headers: dict[str, str], timeout: int) -> dict[str, Any]:
+    """Perform HTTP GET returning decoded JSON dict with requests or urllib fallback."""
+    if requests is not None:
+        resp = requests.get(url, headers=headers, timeout=timeout)
+        if resp.status_code in {403, 429, 500, 502, 503, 504}:
+            raise RuntimeError(f"HTTP {resp.status_code} from {url}")
+        resp.raise_for_status()
+        payload = resp.json()
+    else:
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw_bytes = resp.read()
+            enc = (resp.headers.get("Content-Encoding") or "").lower()
+            if "gzip" in enc or raw_bytes[:2] == b"\x1f\x8b":
+                raw_bytes = gzip.decompress(raw_bytes)
+            elif "deflate" in enc:
+                raw_bytes = zlib.decompress(raw_bytes)
+            payload = json.loads(raw_bytes.decode("utf-8"))
+
+    if not isinstance(payload, dict):
+        raise ValueError(f"Response JSON from {url} is not an object")
+    return payload
+
+
 def fetch_nasdaq_payload() -> dict[str, Any]:
     """Fetch Nasdaq Screener JSON with browser headers and up to 3 retries."""
     retry_delays = [2.0, 5.0, 10.0]
@@ -90,34 +125,7 @@ def fetch_nasdaq_payload() -> dict[str, Any]:
 
     for attempt in range(MAX_RETRIES + 1):
         try:
-            if requests is not None:
-                resp = requests.get(
-                    NASDAQ_SCREENER_URL,
-                    headers=NASDAQ_HEADERS,
-                    timeout=REQUEST_TIMEOUT_SEC,
-                )
-                if resp.status_code in {403, 429, 500, 502, 503, 504}:
-                    raise RuntimeError(f"HTTP {resp.status_code} from Nasdaq API")
-                resp.raise_for_status()
-                payload = resp.json()
-            else:
-                req = urllib.request.Request(
-                    NASDAQ_SCREENER_URL,
-                    headers=NASDAQ_HEADERS,
-                    method="GET",
-                )
-                with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SEC) as resp:
-                    raw_bytes = resp.read()
-                    enc = (resp.headers.get("Content-Encoding") or "").lower()
-                    if "gzip" in enc or raw_bytes[:2] == b"\x1f\x8b":
-                        raw_bytes = gzip.decompress(raw_bytes)
-                    elif "deflate" in enc:
-                        raw_bytes = zlib.decompress(raw_bytes)
-                    payload = json.loads(raw_bytes.decode("utf-8"))
-
-            if not isinstance(payload, dict):
-                raise ValueError("Nasdaq response JSON is not an object")
-            return payload
+            return _get_json(NASDAQ_SCREENER_URL, NASDAQ_HEADERS, REQUEST_TIMEOUT_SEC)
         except Exception as exc:  # noqa: BLE001
             last_err = exc
             if attempt < MAX_RETRIES:
@@ -132,6 +140,47 @@ def fetch_nasdaq_payload() -> dict[str, Any]:
                 break
 
     raise RuntimeError(f"Nasdaq Screener API failed after {MAX_RETRIES + 1} attempts: {last_err}")
+
+
+def fetch_usd_fx_rates() -> tuple[dict[str, float], str | None, str]:
+    """Fetch USD-based FX rates with 1 fallback endpoint; safe USD-only fallback on failure."""
+    for fx_url in FX_RATE_URLS:
+        try:
+            payload = _get_json(fx_url, FX_HEADERS, FX_TIMEOUT_SEC)
+            raw_rates = payload.get("rates")
+            if isinstance(raw_rates, dict) and raw_rates:
+                parsed: dict[str, float] = {"USD": 1.0}
+                for cur_key, rate_val in raw_rates.items():
+                    if not isinstance(cur_key, str) or isinstance(rate_val, bool):
+                        continue
+                    if isinstance(rate_val, (int, float)) and rate_val > 0:
+                        parsed[cur_key.strip().upper()] = float(rate_val)
+                if len(parsed) > 10:
+                    fx_ts = datetime.datetime.now(datetime.timezone.utc).strftime(
+                        "%Y-%m-%dT%H:%M:%SZ"
+                    )
+                    return parsed, fx_ts, fx_url
+        except Exception as exc:  # noqa: BLE001
+            print(f"[WARN] FX rate fetch failed ({fx_url}): {exc}", flush=True)
+
+    print(
+        "[WARN] All FX rate endpoints failed; continuing with USD-only PER/dividend calculations.",
+        flush=True,
+    )
+    return {"USD": 1.0}, None, "USD-only fallback"
+
+
+def to_usd(amount: Any, currency: str | None, fx_rates: dict[str, float]) -> float | None:
+    """Convert a financial metric in local reporting currency to USD using FX table."""
+    if amount is None or isinstance(amount, bool) or not isinstance(amount, (int, float)):
+        return None
+    cur = str(currency or "USD").strip().upper() or "USD"
+    if cur == "USD":
+        return float(amount)
+    rate = fx_rates.get(cur)
+    if rate is None or rate <= 0:
+        return None
+    return float(amount) / rate
 
 
 def build_nasdaq_lookup(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -198,7 +247,7 @@ def main() -> int:
     existing_count = len(existing_stocks)
     prev_updated_at = str(existing_payload.get("updatedAt", ""))
     print(
-        f"[1/3] Loaded {existing_count:,} stocks from {DATA_PATH} (updatedAt={prev_updated_at})",
+        f"[1/4] Loaded {existing_count:,} stocks from {DATA_PATH} (updatedAt={prev_updated_at})",
         flush=True,
     )
 
@@ -219,7 +268,13 @@ def main() -> int:
         return 1
 
     print(
-        f"[2/3] Fetched {len(nasdaq_lookup):,} valid Nasdaq screener quotes (marketCap > 0).",
+        f"[2/4] Fetched {len(nasdaq_lookup):,} valid Nasdaq screener quotes (marketCap > 0).",
+        flush=True,
+    )
+
+    fx_rates, fx_updated_at, fx_source = fetch_usd_fx_rates()
+    print(
+        f"[3/4] FX rates source: {fx_source} | Currencies loaded: {len(fx_rates):,}",
         flush=True,
     )
 
@@ -228,6 +283,10 @@ def main() -> int:
     market_cap_updated = 0
     price_updated = 0
     metadata_filled = 0
+    per_computed = 0
+    yield_computed = 0
+    yield_filtered = 0
+    used_currencies: set[str] = {"USD"}
 
     updated_stocks: list[dict[str, Any]] = []
     for orig_idx, raw_stock in enumerate(existing_stocks):
@@ -264,7 +323,39 @@ def main() -> int:
                     stock[meta_key] = fresh[meta_key]
                     metadata_filled += 1
 
-        stock["_sortCap"] = stock.get("marketCap") if isinstance(stock.get("marketCap"), (int, float)) else 0
+        cur = str(stock.get("currency") or "").strip().upper()
+        if cur:
+            used_currencies.add(cur)
+
+        mcap = stock.get("marketCap")
+        valid_mcap = isinstance(mcap, (int, float)) and not isinstance(mcap, bool) and mcap > 0
+
+        # Calculate daily PER = Market Cap (USD) / Latest Annual Net Income (USD)
+        ni_usd = to_usd(stock.get("latestNetIncome"), cur or "USD", fx_rates)
+        if valid_mcap and ni_usd is not None and ni_usd > 0:
+            per_val = round(float(mcap) / ni_usd, 1)
+            if per_val >= 0.1:
+                stock["per"] = per_val
+                per_computed += 1
+            else:
+                stock["per"] = None
+        else:
+            stock["per"] = None
+
+        # Calculate daily Dividend Yield (%) = (Latest Dividends Paid (USD) / Market Cap) * 100
+        div_usd = to_usd(stock.get("latestDividendsPaid"), cur or "USD", fx_rates)
+        if valid_mcap and div_usd is not None and div_usd > 0:
+            raw_yield = (div_usd / float(mcap)) * 100.0
+            if raw_yield <= MAX_VALID_DIVIDEND_YIELD_PCT:
+                stock["dividendYield"] = round(raw_yield, 2)
+                yield_computed += 1
+            else:
+                stock["dividendYield"] = None
+                yield_filtered += 1
+        else:
+            stock["dividendYield"] = None
+
+        stock["_sortCap"] = float(mcap) if valid_mcap else 0.0
         stock["_priorRank"] = prior_rank
         updated_stocks.append(stock)
 
@@ -285,18 +376,24 @@ def main() -> int:
         stock.pop("_priorRank", None)
         stock["rank"] = new_rank
 
+    compact_fx_rates = {
+        c: round(fx_rates[c], 6) for c in sorted(used_currencies) if c in fx_rates
+    }
     new_updated_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     out_payload = {
         "updatedAt": new_updated_at,
+        "fxUpdatedAt": fx_updated_at,
+        "fxRates": compact_fx_rates,
         "totalCount": len(updated_stocks),
         "stocks": updated_stocks,
     }
     atomic_write_compact_json(DATA_PATH, out_payload)
 
     print(
-        f"[3/3] Saved {DATA_PATH} | Total: {len(updated_stocks):,} | Matched: {matched_count:,} "
+        f"[4/4] Saved {DATA_PATH} | Total: {len(updated_stocks):,} | Matched: {matched_count:,} "
         f"| marketCap changed: {market_cap_updated:,} | price changed: {price_updated:,} "
-        f"| metadata filled: {metadata_filled:,} | updatedAt: {prev_updated_at} -> {new_updated_at}",
+        f"| PER: {per_computed:,} | DivYield: {yield_computed:,} (filtered>{MAX_VALID_DIVIDEND_YIELD_PCT:.0f}%: {yield_filtered}) "
+        f"| updatedAt: {prev_updated_at} -> {new_updated_at}",
         flush=True,
     )
     print("\n=== Updated Top 10 by Market Cap ===")
@@ -304,7 +401,16 @@ def main() -> int:
         cap_b = (s.get("marketCap") or 0) / 1e9
         px = s.get("price")
         px_str = f"${px:,.2f}" if isinstance(px, (int, float)) else "-"
-        print(f"#{s['rank']:2d} {s['ticker']:6s} | MarketCap=${cap_b:,.1f}B | Price={px_str}")
+        per_str = f"{s['per']:.1f}x" if isinstance(s.get("per"), (int, float)) else "-"
+        dy_str = (
+            f"{s['dividendYield']:.2f}%"
+            if isinstance(s.get("dividendYield"), (int, float))
+            else "-"
+        )
+        print(
+            f"#{s['rank']:2d} {s['ticker']:6s} | MCap=${cap_b:,.1f}B | Price={px_str:8s} "
+            f"| PER={per_str:7s} | DivYield={dy_str}"
+        )
 
     return 0
 

@@ -39,7 +39,7 @@ export default function CompanyHoverCell({
       <HoverCard.Trigger asChild>
         <span
           tabIndex={0}
-          className={`block max-w-[175px] truncate cursor-default rounded px-1 py-0.5 -mx-1 transition-colors focus:outline-none ${
+          className={`block max-w-[144px] truncate cursor-default rounded px-1 py-0.5 -mx-1 transition-colors focus:outline-none ${
             isOpen
               ? "bg-[#e8f1fb] font-medium text-[#1d68b8]"
               : "text-slate-800 hover:text-[#1d68b8]"
