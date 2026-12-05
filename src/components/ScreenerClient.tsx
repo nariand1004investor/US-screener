@@ -4,9 +4,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
   BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Download,
   ExternalLink,
+  EyeOff,
+  FileJson,
   FileSpreadsheet,
   FileText,
   Filter,
@@ -14,6 +18,8 @@ import {
   Loader2,
   RotateCcw,
   Search,
+  StickyNote,
+  Upload,
   X,
 } from "lucide-react";
 import ApiKeyModal from "@/components/ApiKeyModal";
@@ -30,6 +36,7 @@ import ColumnFilterPopover, {
 import CompanyHoverCell from "@/components/CompanyHoverCell";
 import DividendHoverCell from "@/components/DividendHoverCell";
 import MetricHoverCell, { type MetricKey } from "@/components/MetricHoverCell";
+import TickerNotePopover from "@/components/TickerNotePopover";
 import {
   formatMarketCap,
   formatPrice,
@@ -40,6 +47,21 @@ import {
   translateIndustry,
   translateSector,
 } from "@/lib/koreanLabels";
+import {
+  deleteTickerNote,
+  downloadNotesBackup,
+  formatNoteDate,
+  loadNotesFromStorage,
+  mergeNotes,
+  NOTE_STATUS_LABELS,
+  NOTES_STORAGE_KEY,
+  normalizeTickerKey,
+  parseNotesBackupJson,
+  saveNotesToStorage,
+  upsertTickerNote,
+  type NotesMap,
+  type NoteStatus,
+} from "@/lib/notes";
 import type {
   CompanyDescriptionsMap,
   ScreenerData,
@@ -333,6 +355,8 @@ function getPageNumbers(current: number, total: number): (number | "ellipsis")[]
   return pages;
 }
 
+type NoteFilterMode = "all" | "watch" | "hold" | "hasMemo";
+
 export default function ScreenerClient({ data }: ScreenerClientProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [sortConfig, setSortConfig] = useState<SortConfig>(DEFAULT_SORT);
@@ -368,6 +392,21 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     top: number;
     left: number;
   } | null>(null);
+  const [notes, setNotes] = useState<NotesMap>({});
+  const [noteFilter, setNoteFilter] = useState<NoteFilterMode>("all");
+  const [hidePassed, setHidePassed] = useState(false);
+  const [openNote, setOpenNote] = useState<{
+    ticker: string;
+    company: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [hoveredNotePreview, setHoveredNotePreview] = useState<{
+    ticker: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [isBackupMenuOpen, setIsBackupMenuOpen] = useState(false);
   const [toast, setToast] = useState<{
     type: "error" | "success";
     message: string;
@@ -375,6 +414,8 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
   } | null>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const excelMenuRef = useRef<HTMLDivElement>(null);
+  const backupMenuRef = useRef<HTMLDivElement>(null);
+  const backupFileInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const colWidthsRef = useRef<Record<ColumnKey, number>>(colWidths);
   const suppressSortUntilRef = useRef<number>(0);
@@ -414,7 +455,15 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     } catch {
       // Ignore malformed or restricted localStorage values.
     }
+    setNotes(loadNotesFromStorage());
+    const handleStorageSync = (e: StorageEvent) => {
+      if (e.key === null || e.key === NOTES_STORAGE_KEY) {
+        setNotes(loadNotesFromStorage());
+      }
+    };
+    window.addEventListener("storage", handleStorageSync);
     return () => {
+      window.removeEventListener("storage", handleStorageSync);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       dragCleanupRef.current?.();
     };
@@ -490,6 +539,22 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     return sets;
   }, [categoryFilters]);
 
+  const noteCounts = useMemo(() => {
+    let watch = 0;
+    let hold = 0;
+    let pass = 0;
+    let hasMemo = 0;
+    for (const stock of data.stocks) {
+      const n = notes[normalizeTickerKey(stock.ticker)];
+      if (!n) continue;
+      if (n.status === "watch") watch += 1;
+      else if (n.status === "hold") hold += 1;
+      else if (n.status === "pass") pass += 1;
+      if (n.memo.trim() !== "") hasMemo += 1;
+    }
+    return { watch, hold, pass, hasMemo };
+  }, [data.stocks, notes]);
+
   const filteredStocks = useMemo(() => {
     const raw = searchQuery.trim().toLowerCase();
     const alt = raw.replace(/\./g, "-");
@@ -500,7 +565,13 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
       Object.entries(numericFilters) as [NumericFilterKey, NumericRangeFilter][]
     ).filter(([, filter]) => Boolean(filter));
 
-    if (!raw && activeCatEntries.length === 0 && activeNumEntries.length === 0) {
+    if (
+      !raw &&
+      activeCatEntries.length === 0 &&
+      activeNumEntries.length === 0 &&
+      noteFilter === "all" &&
+      !hidePassed
+    ) {
       return data.stocks;
     }
 
@@ -513,6 +584,23 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
           ticker.replace(/\./g, "-").includes(alt) ||
           company.includes(raw);
         if (!matchesQuery) return false;
+      }
+
+      if (hidePassed || noteFilter !== "all") {
+        const stockNote = notes[normalizeTickerKey(stock.ticker)];
+        if (hidePassed && stockNote?.status === "pass") return false;
+        if (noteFilter === "watch" && stockNote?.status !== "watch") {
+          return false;
+        }
+        if (noteFilter === "hold" && stockNote?.status !== "hold") {
+          return false;
+        }
+        if (
+          noteFilter === "hasMemo" &&
+          !(stockNote && stockNote.memo.trim() !== "")
+        ) {
+          return false;
+        }
       }
 
       for (const [colKey, allowedSet] of activeCatEntries) {
@@ -533,6 +621,9 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     searchQuery,
     categoryFilterSets,
     numericFilters,
+    notes,
+    noteFilter,
+    hidePassed,
   ]);
 
   const sortedStocks = useMemo(() => {
@@ -654,6 +745,179 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     };
   }, [openFilter]);
 
+  useEffect(() => {
+    if (!openNote && !hoveredNotePreview) return;
+    const handleClose = () => {
+      setOpenNote(null);
+      setHoveredNotePreview(null);
+    };
+    const tableEl = tableContainerRef.current;
+    tableEl?.addEventListener("scroll", handleClose);
+    window.addEventListener("resize", handleClose);
+    return () => {
+      tableEl?.removeEventListener("scroll", handleClose);
+      window.removeEventListener("resize", handleClose);
+    };
+  }, [openNote, hoveredNotePreview]);
+
+  useEffect(() => {
+    if (!isBackupMenuOpen) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (backupMenuRef.current?.contains(target)) return;
+      setIsBackupMenuOpen(false);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsBackupMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isBackupMenuOpen]);
+
+  const handleSaveNote = (
+    ticker: string,
+    status: NoteStatus | null,
+    memo: string
+  ) => {
+    setNotes((prev) => {
+      const next = upsertTickerNote(prev, ticker, status, memo);
+      saveNotesToStorage(next);
+      return next;
+    });
+    setOpenNote(null);
+    setHoveredNotePreview(null);
+  };
+
+  const handleDeleteNote = (ticker: string) => {
+    setNotes((prev) => {
+      const next = deleteTickerNote(prev, ticker);
+      saveNotesToStorage(next);
+      return next;
+    });
+    setOpenNote(null);
+    setHoveredNotePreview(null);
+  };
+
+  const handleOpenNotePopover = (
+    stock: StockItem,
+    e: React.MouseEvent<HTMLButtonElement>
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    const key = normalizeTickerKey(stock.ticker);
+    if (openNote && normalizeTickerKey(openNote.ticker) === key) {
+      setOpenNote(null);
+      return;
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const popWidth = 336;
+    const popHeight = 334;
+    const margin = 12;
+    const gap = 6;
+
+    const preferredLeft =
+      rect.right + gap + popWidth <= window.innerWidth - margin
+        ? rect.right + gap
+        : rect.left + popWidth <= window.innerWidth - margin
+        ? rect.left
+        : rect.right - popWidth;
+    const left = Math.max(
+      margin,
+      Math.min(preferredLeft, window.innerWidth - popWidth - margin)
+    );
+    const openBelow =
+      rect.bottom + gap + popHeight <= window.innerHeight - margin;
+    const top = openBelow
+      ? rect.bottom + gap
+      : Math.max(margin, rect.top - popHeight - gap);
+
+    setActiveHoverKey(null);
+    setHoveredNotePreview(null);
+    setOpenFilter(null);
+    setExcelMenu(null);
+    setIsBackupMenuOpen(false);
+    setOpenNote({ ticker: key, company: stock.company, top, left });
+  };
+
+  const handleShowNotePreview = (ticker: string, el: HTMLElement) => {
+    const key = normalizeTickerKey(ticker);
+    if (openNote && normalizeTickerKey(openNote.ticker) === key) return;
+    if (!notes[key]) return;
+
+    const rect = el.getBoundingClientRect();
+    const tipWidth = 264;
+    const tipHeight = 116;
+    const margin = 12;
+    const gap = 8;
+
+    const preferredLeft =
+      rect.right + gap + tipWidth <= window.innerWidth - margin
+        ? rect.right + gap
+        : rect.left - tipWidth - gap;
+    const left = Math.max(
+      margin,
+      Math.min(preferredLeft, window.innerWidth - tipWidth - margin)
+    );
+    const openBelow = rect.top + tipHeight <= window.innerHeight - margin;
+    const top = openBelow
+      ? Math.max(margin, rect.top - 4)
+      : Math.max(margin, rect.bottom - tipHeight);
+
+    setHoveredNotePreview({ ticker: key, top, left });
+  };
+
+  const handleExportNotes = () => {
+    const totalCount = Object.keys(notes).length;
+    const filename = downloadNotesBackup(notes);
+    setIsBackupMenuOpen(false);
+    showToast(
+      "success",
+      totalCount > 0
+        ? `메모 ${totalCount.toLocaleString()}건을 ${filename} 파일로 내보냈습니다.`
+        : `빈 메모 백업 파일(${filename})을 다운로드했습니다.`
+    );
+  };
+
+  const handleImportNotesFile = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    setIsBackupMenuOpen(false);
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      const parsed = parseNotesBackupJson(text);
+      if (!parsed.ok) {
+        showToast("error", parsed.error);
+        return;
+      }
+      const merged = mergeNotes(notes, parsed.notes);
+      setNotes(merged.notes);
+      saveNotesToStorage(merged.notes);
+
+      if (merged.totalValidInFile === 0) {
+        showToast("success", "가져올 유효한 메모 항목이 없습니다.");
+        return;
+      }
+      showToast(
+        "success",
+        `메모 가져오기 완료: 신규 ${merged.importedCount.toLocaleString()}건, 최신 갱신 ${merged.updatedCount.toLocaleString()}건 (기존 최신 유지 ${merged.skippedCount.toLocaleString()}건)`
+      );
+    } catch {
+      showToast("error", "메모 백업 파일을 읽는 중 오류가 발생했습니다.");
+    }
+  };
+
   const handleOpenFilter = (
     colKey: FilterableColumnKey,
     e: React.MouseEvent<HTMLButtonElement>
@@ -688,7 +952,10 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
       : Math.max(margin, rect.top - popHeight - gap);
 
     setActiveHoverKey(null);
+    setHoveredNotePreview(null);
+    setOpenNote(null);
     setExcelMenu(null);
+    setIsBackupMenuOpen(false);
     setOpenFilter({ colKey, top, left });
   };
 
@@ -696,8 +963,27 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     setCurrentPage(1);
     setPageInput("1");
     setActiveHoverKey(null);
+    setHoveredNotePreview(null);
+    setOpenNote(null);
     setExcelMenu(null);
+    setIsBackupMenuOpen(false);
     tableContainerRef.current?.scrollTo({ top: 0 });
+  };
+
+  const handleNoteFilterChange = (nextFilter: NoteFilterMode) => {
+    setNoteFilter(nextFilter);
+    resetPaginationAfterFilter();
+  };
+
+  const handleToggleHidePassed = () => {
+    setHidePassed((prev) => !prev);
+    resetPaginationAfterFilter();
+  };
+
+  const handleResetNoteFilters = () => {
+    setNoteFilter("all");
+    setHidePassed(false);
+    resetPaginationAfterFilter();
   };
 
   const handleCategoryFilterChange = (
@@ -762,7 +1048,10 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     setCurrentPage(1);
     setPageInput("1");
     setActiveHoverKey(null);
+    setHoveredNotePreview(null);
+    setOpenNote(null);
     setExcelMenu(null);
+    setIsBackupMenuOpen(false);
     tableContainerRef.current?.scrollTo({ top: 0 });
   };
 
@@ -771,7 +1060,10 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     setCurrentPage(1);
     setPageInput("1");
     setActiveHoverKey(null);
+    setHoveredNotePreview(null);
+    setOpenNote(null);
     setExcelMenu(null);
+    setIsBackupMenuOpen(false);
   };
 
   const handlePageChange = (page: number) => {
@@ -779,7 +1071,10 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     setCurrentPage(clamped);
     setPageInput(String(clamped));
     setActiveHoverKey(null);
+    setHoveredNotePreview(null);
+    setOpenNote(null);
     setExcelMenu(null);
+    setIsBackupMenuOpen(false);
     tableContainerRef.current?.scrollTo({ top: 0 });
   };
 
@@ -860,6 +1155,10 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
       : Math.max(margin, rect.top - menuHeight - gap);
 
     setActiveHoverKey(null);
+    setHoveredNotePreview(null);
+    setOpenNote(null);
+    setOpenFilter(null);
+    setIsBackupMenuOpen(false);
     setExcelMenu({ ticker, top, left });
   };
 
@@ -1046,7 +1345,9 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
   }, [categoryFilters, numericFilters]);
 
   const hasActiveColumnFilters = activeFilterChips.length > 0;
-  const isFiltered = hasSearchQuery || hasActiveColumnFilters;
+  const hasActiveNoteFilter = noteFilter !== "all" || hidePassed;
+  const isFiltered =
+    hasSearchQuery || hasActiveColumnFilters || hasActiveNoteFilter;
 
   const isColumnFilterActive = (colKey: FilterableColumnKey): boolean => {
     if (isCategoryFilterKey(colKey)) {
@@ -1289,46 +1590,109 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
       </header>
 
       <main className="mx-auto max-w-[1440px] px-4 py-4 sm:px-6">
-        {(hasActiveColumnFilters || hasCustomColWidths) && (
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              {hasActiveColumnFilters && (
-                <>
-                  <span className="font-medium text-slate-600 tabular-nums">
-                    필터 결과{" "}
-                    <strong className="font-semibold text-[#1d68b8]">
-                      {sortedStocks.length.toLocaleString()}
-                    </strong>
-                    개 / 총 {data.totalCount.toLocaleString()}개
-                  </span>
-                  {activeFilterChips.map((chip) => (
-                    <button
-                      key={chip.key}
-                      type="button"
-                      onClick={() => {
-                        if (isCategoryFilterKey(chip.key)) {
-                          handleCategoryFilterChange(chip.key, undefined);
-                        } else {
-                          handleNumericFilterChange(chip.key, undefined);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full border border-[#1d68b8]/30 bg-[#f1f6fc] px-2.5 py-0.5 text-[11px] font-medium text-[#1d68b8] transition-colors hover:border-[#1d68b8]/60 hover:bg-[#e8f1fb]"
-                    >
-                      <span>{chip.label}</span>
-                      <X className="h-3 w-3" />
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={handleResetAllFilters}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>전체 필터 초기화</span>
-                  </button>
-                </>
-              )}
-            </div>
+        <div
+          aria-label="개인 메모 필터 및 백업 도구"
+          className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/60 px-3 py-1.5"
+        >
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 whitespace-nowrap">
+              <StickyNote className="h-3.5 w-3.5 text-[#1d68b8]" />
+              <span>내 메모</span>
+            </span>
+
+            <button
+              type="button"
+              aria-pressed={noteFilter === "all"}
+              onClick={() => handleNoteFilterChange("all")}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                noteFilter === "all"
+                  ? "border-[#1d68b8] bg-[#e8f1fb] font-semibold text-[#1d68b8]"
+                  : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50"
+              }`}
+            >
+              <span>전체</span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={noteFilter === "watch"}
+              onClick={() => handleNoteFilterChange("watch")}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                noteFilter === "watch"
+                  ? "border-emerald-500 bg-emerald-50 font-semibold text-emerald-700"
+                  : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-700"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+              />
+              <span>관심</span>
+              <span className="tabular-nums opacity-80">
+                ({noteCounts.watch})
+              </span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={noteFilter === "hold"}
+              onClick={() => handleNoteFilterChange("hold")}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                noteFilter === "hold"
+                  ? "border-amber-500 bg-amber-50 font-semibold text-amber-700"
+                  : "border-slate-200 bg-white text-slate-600 hover:border-amber-300 hover:bg-amber-50/50 hover:text-amber-700"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 rounded-full bg-amber-500"
+              />
+              <span>보류</span>
+              <span className="tabular-nums opacity-80">
+                ({noteCounts.hold})
+              </span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={noteFilter === "hasMemo"}
+              onClick={() => handleNoteFilterChange("hasMemo")}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                noteFilter === "hasMemo"
+                  ? "border-[#1d68b8] bg-[#e8f1fb] font-semibold text-[#1d68b8]"
+                  : "border-slate-200 bg-white text-slate-600 hover:border-[#1d68b8]/40 hover:bg-[#f1f6fc] hover:text-[#1d68b8]"
+              }`}
+            >
+              <span>메모 있음</span>
+              <span className="tabular-nums opacity-80">
+                ({noteCounts.hasMemo})
+              </span>
+            </button>
+
+            <span
+              aria-hidden="true"
+              className="mx-0.5 hidden h-3.5 w-px bg-slate-200 sm:inline-block"
+            />
+
+            <button
+              type="button"
+              aria-pressed={hidePassed}
+              onClick={handleToggleHidePassed}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                hidePassed
+                  ? "border-slate-600 bg-slate-700 font-semibold text-white"
+                  : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-100"
+              }`}
+            >
+              <EyeOff className="h-3 w-3" />
+              <span>패스 숨기기</span>
+              <span className="tabular-nums opacity-80">
+                ({noteCounts.pass})
+              </span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
             {hasCustomColWidths && (
               <button
                 type="button"
@@ -1339,14 +1703,129 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                 <span>열 너비 초기화</span>
               </button>
             )}
+
+            <div ref={backupMenuRef} className="relative">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={isBackupMenuOpen}
+                onClick={() => {
+                  setOpenFilter(null);
+                  setExcelMenu(null);
+                  setOpenNote(null);
+                  setHoveredNotePreview(null);
+                  setIsBackupMenuOpen((prev) => !prev);
+                }}
+                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap shadow-xs transition-colors ${
+                  isBackupMenuOpen
+                    ? "border-[#1d68b8] bg-[#e8f1fb] text-[#1d68b8]"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-[#1d68b8]/40 hover:bg-[#f1f6fc] hover:text-[#1d68b8]"
+                }`}
+              >
+                <FileJson className="h-3.5 w-3.5 text-[#1d68b8]" />
+                <span>메모 백업</span>
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              </button>
+
+              {isBackupMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="메모 JSON 백업 및 불러오기"
+                  className="absolute right-0 top-full z-40 mt-1.5 w-[264px] overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-xs shadow-xl"
+                >
+                  <div className="border-b border-slate-100 bg-slate-50/70 px-3 py-2 text-[11px] leading-snug text-slate-500">
+                    집 PC &harr; 사무실 PC 이동 시 JSON 파일로 메모를 옮길 수
+                    있습니다.
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleExportNotes}
+                    className="flex w-full items-start gap-2.5 px-3 py-2 text-left transition-colors hover:bg-[#f1f6fc]"
+                  >
+                    <Download className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#1d68b8]" />
+                    <div>
+                      <div className="font-semibold text-slate-800">
+                        JSON 내보내기
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        현재 메모 {Object.keys(notes).length.toLocaleString()}건
+                        파일 저장
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => backupFileInputRef.current?.click()}
+                    className="flex w-full items-start gap-2.5 border-t border-slate-100 px-3 py-2 text-left transition-colors hover:bg-[#f1f6fc]"
+                  >
+                    <Upload className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                    <div>
+                      <div className="font-semibold text-slate-800">
+                        JSON 불러오기
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        기존 메모와 병합 (최신 수정 우선)
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              )}
+
+              <input
+                ref={backupFileInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleImportNotesFile}
+                className="hidden"
+              />
+            </div>
+          </div>
+        </div>
+
+        {hasActiveColumnFilters && (
+          <div className="mb-2 flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-medium text-slate-600 tabular-nums">
+              필터 결과{" "}
+              <strong className="font-semibold text-[#1d68b8]">
+                {sortedStocks.length.toLocaleString()}
+              </strong>
+              개 / 총 {data.totalCount.toLocaleString()}개
+            </span>
+            {activeFilterChips.map((chip) => (
+              <button
+                key={chip.key}
+                type="button"
+                onClick={() => {
+                  if (isCategoryFilterKey(chip.key)) {
+                    handleCategoryFilterChange(chip.key, undefined);
+                  } else {
+                    handleNumericFilterChange(chip.key, undefined);
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-[#1d68b8]/30 bg-[#f1f6fc] px-2.5 py-0.5 text-[11px] font-medium text-[#1d68b8] transition-colors hover:border-[#1d68b8]/60 hover:bg-[#e8f1fb]"
+              >
+                <span>{chip.label}</span>
+                <X className="h-3 w-3" />
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={handleResetAllFilters}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>전체 필터 초기화</span>
+            </button>
           </div>
         )}
         <div
           ref={tableContainerRef}
           className={`${
-            hasActiveColumnFilters || hasCustomColWidths
-              ? "max-h-[calc(100vh-186px)]"
-              : "max-h-[calc(100vh-152px)]"
+            hasActiveColumnFilters
+              ? "max-h-[calc(100vh-226px)]"
+              : "max-h-[calc(100vh-192px)]"
           } overflow-auto rounded-lg border border-slate-200 bg-white`}
         >
           <table
@@ -1474,13 +1953,52 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                           전체 필터 초기화
                         </button>
                       )}
+                      {hasActiveNoteFilter && (
+                        <button
+                          type="button"
+                          onClick={handleResetNoteFilters}
+                          className="inline-flex items-center rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          메모 필터 초기화
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
               ) : (
                 pageStocks.map((stock) => {
+                  const noteKey = normalizeTickerKey(stock.ticker);
+                  const stockNote = notes[noteKey];
+                  const hasMemoText = Boolean(
+                    stockNote && stockNote.memo.trim() !== ""
+                  );
+                  const isPass = stockNote?.status === "pass";
+                  const isNoteOpen =
+                    openNote !== null &&
+                    normalizeTickerKey(openNote.ticker) === noteKey;
                   const isActiveRow =
-                    activeHoverKey?.startsWith(`${stock.ticker}:`) ?? false;
+                    (activeHoverKey?.startsWith(`${stock.ticker}:`) ?? false) ||
+                    isNoteOpen;
+
+                  let noteBtnClass =
+                    "opacity-0 group-hover/row:opacity-60 hover:!opacity-100 focus-visible:opacity-100 text-slate-400 hover:bg-slate-100 hover:text-slate-600";
+                  if (stockNote?.status === "watch") {
+                    noteBtnClass =
+                      "opacity-100 bg-emerald-50 text-emerald-600 ring-1 ring-emerald-200 hover:bg-emerald-100 hover:text-emerald-700";
+                  } else if (stockNote?.status === "hold") {
+                    noteBtnClass =
+                      "opacity-100 bg-amber-50 text-amber-600 ring-1 ring-amber-200 hover:bg-amber-100 hover:text-amber-700";
+                  } else if (stockNote?.status === "pass") {
+                    noteBtnClass =
+                      "opacity-100 bg-slate-100 text-slate-500 ring-1 ring-slate-300 hover:bg-slate-200 hover:text-slate-700";
+                  } else if (hasMemoText) {
+                    noteBtnClass =
+                      "opacity-100 bg-[#e8f1fb] text-[#1d68b8] ring-1 ring-[#1d68b8]/30 hover:bg-[#d8e8fa]";
+                  } else if (isNoteOpen) {
+                    noteBtnClass =
+                      "opacity-100 bg-[#e8f1fb] text-[#1d68b8] ring-1 ring-[#1d68b8]/30";
+                  }
+
                   const countryKo = translateCountry(stock.country);
                   const sectorKo = translateSector(stock.sector);
                   const industryKo = translateIndustry(stock.industry);
@@ -1525,11 +2043,12 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                   return (
                     <tr
                       key={stock.ticker}
-                      className={`transition-colors ${
+                      data-note-status={stockNote?.status ?? undefined}
+                      className={`group/row transition-colors ${
                         isActiveRow
                           ? "bg-[#e8f1fb]"
                           : "bg-white hover:bg-[#f1f6fc]"
-                      }`}
+                      } ${isPass ? "opacity-60" : ""}`}
                     >
                       <td className="px-1.5 py-2 text-right text-xs text-slate-400 tabular-nums">
                         {stock.rank.toLocaleString()}
@@ -1537,22 +2056,59 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                       <td className="px-1.5 py-2 font-bold text-[#1d68b8] whitespace-nowrap">
                         {stock.ticker}
                       </td>
-                      <td className="min-w-0 pl-0.5 pr-3 py-2 text-slate-800">
-                        <CompanyHoverCell
-                          ticker={stock.ticker}
-                          company={stock.company}
-                          countryKo={countryKo}
-                          sectorKo={sectorKo}
-                          industryKo={industryKo}
-                          description={descriptions[stock.ticker]}
-                          isOpen={activeHoverKey === `${stock.ticker}:company`}
-                          onOpenChange={(open) =>
-                            handleHoverOpenChange(
-                              `${stock.ticker}:company`,
-                              open
-                            )
-                          }
-                        />
+                      <td className="min-w-0 pl-0.5 pr-2 py-2 text-slate-800">
+                        <div className="flex min-w-0 items-center justify-between gap-1.5">
+                          <div className="min-w-0 flex-1">
+                            <CompanyHoverCell
+                              ticker={stock.ticker}
+                              company={stock.company}
+                              countryKo={countryKo}
+                              sectorKo={sectorKo}
+                              industryKo={industryKo}
+                              description={descriptions[stock.ticker]}
+                              isOpen={activeHoverKey === `${stock.ticker}:company`}
+                              onOpenChange={(open) =>
+                                handleHoverOpenChange(
+                                  `${stock.ticker}:company`,
+                                  open
+                                )
+                              }
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            data-note-trigger={stock.ticker}
+                            aria-label={`${stock.ticker} 메모${
+                              stockNote?.status
+                                ? ` (${NOTE_STATUS_LABELS[stockNote.status]})`
+                                : hasMemoText
+                                ? " (작성됨)"
+                                : ""
+                            }`}
+                            aria-expanded={isNoteOpen}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onMouseEnter={(e) => {
+                              setActiveHoverKey((prev) =>
+                                prev === `${stock.ticker}:company` ? null : prev
+                              );
+                              if (stockNote) {
+                                handleShowNotePreview(
+                                  stock.ticker,
+                                  e.currentTarget
+                                );
+                              }
+                            }}
+                            onMouseLeave={() => {
+                              setHoveredNotePreview((prev) =>
+                                prev && prev.ticker === noteKey ? null : prev
+                              );
+                            }}
+                            onClick={(e) => handleOpenNotePopover(stock, e)}
+                            className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded transition-all focus:outline-none ${noteBtnClass}`}
+                          >
+                            <StickyNote className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </td>
                       <td className="px-1.5 py-1.5 text-right tabular-nums whitespace-nowrap">
                         <div className="font-medium leading-tight text-slate-800">
@@ -1783,6 +2339,78 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
           onChangeCategory={handleCategoryFilterChange}
           onChangeNumeric={handleNumericFilterChange}
           onClose={() => setOpenFilter(null)}
+        />
+      )}
+
+      {hoveredNotePreview &&
+        notes[hoveredNotePreview.ticker] &&
+        (!openNote ||
+          normalizeTickerKey(openNote.ticker) !== hoveredNotePreview.ticker) && (
+          <div
+            role="tooltip"
+            data-note-preview={hoveredNotePreview.ticker}
+            style={{
+              top: hoveredNotePreview.top,
+              left: hoveredNotePreview.left,
+            }}
+            className="pointer-events-none fixed z-50 w-[264px] rounded-xl border border-slate-200/90 bg-white p-3 text-xs shadow-[0_12px_32px_rgba(15,23,42,0.16)]"
+          >
+            {(() => {
+              const previewNote = notes[hoveredNotePreview.ticker];
+              const statusLabel = previewNote.status
+                ? NOTE_STATUS_LABELS[previewNote.status]
+                : null;
+              const badgeClass =
+                previewNote.status === "watch"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : previewNote.status === "hold"
+                  ? "border-amber-200 bg-amber-50 text-amber-700"
+                  : "border-slate-200 bg-slate-100 text-slate-600";
+              const dateText = formatNoteDate(previewNote.updatedAt);
+
+              return (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-bold text-[#1d68b8]">
+                        {hoveredNotePreview.ticker}
+                      </span>
+                      {statusLabel && (
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badgeClass}`}
+                        >
+                          [{statusLabel}]
+                        </span>
+                      )}
+                    </div>
+                    {dateText && (
+                      <span className="text-[10.5px] text-slate-400 tabular-nums">
+                        {dateText}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1.5 line-clamp-4 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-slate-700">
+                    {previewNote.memo.trim()
+                      ? previewNote.memo
+                      : "작성된 텍스트 메모 없음"}
+                  </p>
+                </>
+              );
+            })()}
+          </div>
+        )}
+
+      {openNote && (
+        <TickerNotePopover
+          key={openNote.ticker}
+          ticker={openNote.ticker}
+          company={openNote.company}
+          top={openNote.top}
+          left={openNote.left}
+          note={notes[normalizeTickerKey(openNote.ticker)]}
+          onSave={handleSaveNote}
+          onDelete={handleDeleteNote}
+          onClose={() => setOpenNote(null)}
         />
       )}
 
