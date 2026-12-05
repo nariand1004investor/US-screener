@@ -11,6 +11,7 @@ import {
   FileText,
   KeyRound,
   Loader2,
+  RotateCcw,
   Search,
   X,
 } from "lucide-react";
@@ -117,6 +118,87 @@ interface ScreenerClientProps {
 
 const PAGE_SIZE = 50;
 const GEMINI_API_KEY_STORAGE = "us_screener_gemini_api_key";
+const COL_WIDTHS_STORAGE_KEY = "us_screener_col_widths_v1";
+
+type ColumnKey =
+  | "rank"
+  | "ticker"
+  | "company"
+  | "marketCap"
+  | "per"
+  | "dividendYield"
+  | "country"
+  | "sector"
+  | "industry"
+  | "revenue"
+  | "netIncome"
+  | "totalAssets"
+  | "totalLiabilities"
+  | "actions";
+
+const COLUMN_ORDER: ColumnKey[] = [
+  "rank",
+  "ticker",
+  "company",
+  "marketCap",
+  "per",
+  "dividendYield",
+  "country",
+  "sector",
+  "industry",
+  "revenue",
+  "netIncome",
+  "totalAssets",
+  "totalLiabilities",
+  "actions",
+];
+
+const COLUMN_CONFIG: Record<
+  ColumnKey,
+  { label: string; defaultWidth: number; minWidth: number; maxWidth: number }
+> = {
+  rank: { label: "순위", defaultWidth: 46, minWidth: 42, maxWidth: 96 },
+  ticker: { label: "티커", defaultWidth: 66, minWidth: 54, maxWidth: 140 },
+  company: { label: "기업명", defaultWidth: 236, minWidth: 110, maxWidth: 480 },
+  marketCap: { label: "시가총액", defaultWidth: 92, minWidth: 74, maxWidth: 180 },
+  per: { label: "PER", defaultWidth: 70, minWidth: 54, maxWidth: 140 },
+  dividendYield: { label: "배당률", defaultWidth: 76, minWidth: 58, maxWidth: 140 },
+  country: { label: "국가", defaultWidth: 66, minWidth: 50, maxWidth: 160 },
+  sector: { label: "섹터", defaultWidth: 90, minWidth: 64, maxWidth: 180 },
+  industry: { label: "산업", defaultWidth: 180, minWidth: 96, maxWidth: 380 },
+  revenue: { label: "매출액", defaultWidth: 92, minWidth: 70, maxWidth: 180 },
+  netIncome: { label: "순이익", defaultWidth: 92, minWidth: 70, maxWidth: 180 },
+  totalAssets: { label: "총자산", defaultWidth: 92, minWidth: 70, maxWidth: 180 },
+  totalLiabilities: {
+    label: "총부채",
+    defaultWidth: 92,
+    minWidth: 70,
+    maxWidth: 180,
+  },
+  actions: { label: "재무제표", defaultWidth: 78, minWidth: 68, maxWidth: 120 },
+};
+
+const DEFAULT_COL_WIDTHS: Record<ColumnKey, number> = {
+  rank: COLUMN_CONFIG.rank.defaultWidth,
+  ticker: COLUMN_CONFIG.ticker.defaultWidth,
+  company: COLUMN_CONFIG.company.defaultWidth,
+  marketCap: COLUMN_CONFIG.marketCap.defaultWidth,
+  per: COLUMN_CONFIG.per.defaultWidth,
+  dividendYield: COLUMN_CONFIG.dividendYield.defaultWidth,
+  country: COLUMN_CONFIG.country.defaultWidth,
+  sector: COLUMN_CONFIG.sector.defaultWidth,
+  industry: COLUMN_CONFIG.industry.defaultWidth,
+  revenue: COLUMN_CONFIG.revenue.defaultWidth,
+  netIncome: COLUMN_CONFIG.netIncome.defaultWidth,
+  totalAssets: COLUMN_CONFIG.totalAssets.defaultWidth,
+  totalLiabilities: COLUMN_CONFIG.totalLiabilities.defaultWidth,
+  actions: COLUMN_CONFIG.actions.defaultWidth,
+};
+
+function clampColWidth(colKey: ColumnKey, rawWidth: number): number {
+  const { minWidth, maxWidth } = COLUMN_CONFIG[colKey];
+  return Math.max(minWidth, Math.min(maxWidth, Math.round(rawWidth)));
+}
 
 function getPageNumbers(current: number, total: number): (number | "ellipsis")[] {
   if (total <= 7) {
@@ -155,6 +237,10 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
   const [pendingExportTicker, setPendingExportTicker] = useState<string | null>(
     null
   );
+  const [colWidths, setColWidths] = useState<Record<ColumnKey, number>>(
+    () => ({ ...DEFAULT_COL_WIDTHS })
+  );
+  const [resizingCol, setResizingCol] = useState<ColumnKey | null>(null);
   const [toast, setToast] = useState<{
     type: "error" | "success";
     message: string;
@@ -163,6 +249,13 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const excelMenuRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const colWidthsRef = useRef<Record<ColumnKey, number>>(colWidths);
+  const suppressSortUntilRef = useRef<number>(0);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    colWidthsRef.current = colWidths;
+  }, [colWidths]);
 
   useEffect(() => {
     try {
@@ -173,8 +266,30 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     } catch {
       // Ignore localStorage read errors (e.g. restricted storage contexts).
     }
+    try {
+      const savedWidthsRaw = window.localStorage.getItem(COL_WIDTHS_STORAGE_KEY);
+      if (savedWidthsRaw) {
+        const parsed = JSON.parse(savedWidthsRaw) as Partial<
+          Record<ColumnKey, unknown>
+        >;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const next = { ...DEFAULT_COL_WIDTHS };
+          for (const key of COLUMN_ORDER) {
+            const v = parsed[key];
+            if (typeof v === "number" && Number.isFinite(v)) {
+              next[key] = clampColWidth(key, v);
+            }
+          }
+          setColWidths(next);
+          colWidthsRef.current = next;
+        }
+      }
+    } catch {
+      // Ignore malformed or restricted localStorage values.
+    }
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      dragCleanupRef.current?.();
     };
   }, []);
 
@@ -244,7 +359,95 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
   const pageStocks = sortedStocks.slice(startIndex, startIndex + PAGE_SIZE);
   const pageNumbers = getPageNumbers(safePage, totalPages);
 
+  const persistColWidths = (nextWidths: Record<ColumnKey, number>) => {
+    const isDefault = COLUMN_ORDER.every(
+      (key) => nextWidths[key] === DEFAULT_COL_WIDTHS[key]
+    );
+    try {
+      if (isDefault) {
+        window.localStorage.removeItem(COL_WIDTHS_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(
+          COL_WIDTHS_STORAGE_KEY,
+          JSON.stringify(nextWidths)
+        );
+      }
+    } catch {
+      // Ignore storage write failures.
+    }
+  };
+
+  const handleResizeStart = (
+    colKey: ColumnKey,
+    e: React.MouseEvent<HTMLDivElement>
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    dragCleanupRef.current?.();
+
+    const startX = e.clientX;
+    const startWidth = colWidthsRef.current[colKey];
+    let latestWidths = { ...colWidthsRef.current };
+
+    setResizingCol(colKey);
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const deltaX = moveEvent.clientX - startX;
+      const nextWidth = clampColWidth(colKey, startWidth + deltaX);
+      if (nextWidth === latestWidths[colKey]) return;
+      latestWidths = { ...latestWidths, [colKey]: nextWidth };
+      colWidthsRef.current = latestWidths;
+      setColWidths(latestWidths);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+      window.removeEventListener("blur", handleMouseUp);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      dragCleanupRef.current = null;
+    };
+
+    const handleMouseUp = () => {
+      suppressSortUntilRef.current = Date.now() + 250;
+      cleanup();
+      setResizingCol(null);
+      persistColWidths(colWidthsRef.current);
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    window.addEventListener("blur", handleMouseUp);
+  };
+
+  const handleResetSingleColumn = (colKey: ColumnKey) => {
+    const nextWidths = {
+      ...colWidthsRef.current,
+      [colKey]: DEFAULT_COL_WIDTHS[colKey],
+    };
+    colWidthsRef.current = nextWidths;
+    setColWidths(nextWidths);
+    persistColWidths(nextWidths);
+  };
+
+  const handleResetAllColumns = () => {
+    const nextWidths = { ...DEFAULT_COL_WIDTHS };
+    colWidthsRef.current = nextWidths;
+    setColWidths(nextWidths);
+    persistColWidths(nextWidths);
+  };
+
   const handleSortClick = (key: SortKey) => {
+    if (resizingCol !== null || Date.now() < suppressSortUntilRef.current) {
+      return;
+    }
     setSortConfig((prev) => {
       if (key === "marketCap") {
         if (prev.key !== "marketCap") return { key: "marketCap", dir: "desc" };
@@ -501,9 +704,56 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
   const isFiltered = searchQuery.trim().length > 0;
   const showingFrom = sortedStocks.length === 0 ? 0 : startIndex + 1;
   const showingTo = startIndex + pageStocks.length;
+  const totalTableWidth = useMemo(
+    () => COLUMN_ORDER.reduce((sum, key) => sum + colWidths[key], 0),
+    [colWidths]
+  );
+  const hasCustomColWidths = useMemo(
+    () =>
+      COLUMN_ORDER.some(
+        (key) => colWidths[key] !== DEFAULT_COL_WIDTHS[key]
+      ),
+    [colWidths]
+  );
+
+  const renderResizeHandle = (colKey: ColumnKey, isLastColumn = false) => {
+    const isDraggingThis = resizingCol === colKey;
+    return (
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={`${COLUMN_CONFIG[colKey].label} 열 너비 조절`}
+        data-resize-handle={colKey}
+        title="드래그해 열 너비 조절 · 더블클릭 시 기본값 복구"
+        onMouseDown={(e) => handleResizeStart(colKey, e)}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onDoubleClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          handleResetSingleColumn(colKey);
+        }}
+        className={`group/resizer absolute top-0 right-0 z-10 flex h-full w-2 cursor-col-resize select-none items-stretch justify-center ${
+          isLastColumn ? "" : "translate-x-1/2"
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className={`my-1.5 w-[2px] rounded-full transition-colors ${
+            isDraggingThis
+              ? "bg-[#1d68b8]"
+              : "bg-transparent group-hover/resizer:bg-[#1d68b8]"
+          }`}
+        />
+      </div>
+    );
+  };
 
   const renderSortableHeader = (
     key: SortKey,
+    colKey: ColumnKey,
     label: string,
     thClassName: string,
     tooltipText?: string
@@ -516,8 +766,8 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
       : "none";
 
     return (
-      <th className={thClassName} aria-sort={ariaSort}>
-        <div className="group relative inline-flex items-center justify-end">
+      <th className={`relative ${thClassName}`} aria-sort={ariaSort}>
+        <div className="group relative inline-flex items-center justify-end pr-0.5">
           <button
             type="button"
             onClick={() => handleSortClick(key)}
@@ -549,6 +799,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
             </div>
           )}
         </div>
+        {renderResizeHandle(colKey)}
       </th>
     );
   };
@@ -556,7 +807,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
   return (
     <div className="min-h-screen bg-white text-slate-900">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3.5 sm:px-6">
           <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1">
             <div className="flex items-center gap-2">
               <BarChart3 className="h-5 w-5 shrink-0 text-[#1d68b8]" />
@@ -665,39 +916,58 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1680px] px-4 py-4 sm:px-6">
+      <main className="mx-auto max-w-[1440px] px-4 py-4 sm:px-6">
+        {hasCustomColWidths && (
+          <div className="mb-2 flex items-center justify-end">
+            <button
+              type="button"
+              onClick={handleResetAllColumns}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 shadow-xs transition-colors hover:border-[#1d68b8]/40 hover:bg-[#f1f6fc] hover:text-[#1d68b8]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>열 너비 초기화</span>
+            </button>
+          </div>
+        )}
         <div
           ref={tableContainerRef}
-          className="max-h-[calc(100vh-152px)] overflow-auto rounded-lg border border-slate-200 bg-white"
+          className={`${
+            hasCustomColWidths
+              ? "max-h-[calc(100vh-184px)]"
+              : "max-h-[calc(100vh-152px)]"
+          } overflow-auto rounded-lg border border-slate-200 bg-white`}
         >
-          <table className="w-full min-w-[1200px] table-fixed border-collapse text-left text-[12.5px]">
+          <table
+            style={{ width: `${totalTableWidth}px` }}
+            className="table-fixed border-collapse text-left text-[12.5px]"
+          >
             <colgroup>
-              <col className="w-[42px]" />
-              <col className="w-[64px]" />
-              <col />
-              <col className="w-[86px]" />
-              <col className="w-[66px]" />
-              <col className="w-[72px]" />
-              <col className="w-[64px]" />
-              <col className="w-[86px]" />
-              <col className="w-[124px]" />
-              <col className="w-[84px]" />
-              <col className="w-[84px]" />
-              <col className="w-[84px]" />
-              <col className="w-[84px]" />
-              <col className="w-[74px]" />
+              {COLUMN_ORDER.map((colKey) => (
+                <col key={colKey} style={{ width: `${colWidths[colKey]}px` }} />
+              ))}
             </colgroup>
             <thead className="sticky top-0 z-20 bg-white text-[11.5px] font-semibold text-slate-500 whitespace-nowrap shadow-[inset_0_-1px_0_0_#e2e8f0]">
               <tr>
-                <th className="px-1.5 py-2.5 text-right">순위</th>
-                <th className="px-1.5 py-2.5">티커</th>
-                <th className="pl-1.5 pr-3 py-2.5">기업명</th>
+                <th className="relative px-1.5 py-2.5 text-right">
+                  <span>순위</span>
+                  {renderResizeHandle("rank")}
+                </th>
+                <th className="relative px-1.5 py-2.5">
+                  <span>티커</span>
+                  {renderResizeHandle("ticker")}
+                </th>
+                <th className="relative pl-1.5 pr-3 py-2.5">
+                  <span>기업명</span>
+                  {renderResizeHandle("company")}
+                </th>
                 {renderSortableHeader(
+                  "marketCap",
                   "marketCap",
                   "시가총액",
                   "px-1.5 py-2.5 text-right"
                 )}
                 {renderSortableHeader(
+                  "per",
                   "per",
                   "PER",
                   "px-1.5 py-2.5 text-right",
@@ -705,34 +975,51 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                 )}
                 {renderSortableHeader(
                   "dividendYield",
+                  "dividendYield",
                   "배당률",
                   "px-1.5 py-2.5 text-right",
                   HEADER_METRIC_TOOLTIP
                 )}
-                <th className="px-1.5 py-2.5">국가</th>
-                <th className="px-1.5 py-2.5">섹터</th>
-                <th className="px-1.5 py-2.5">산업</th>
+                <th className="relative px-1.5 py-2.5">
+                  <span>국가</span>
+                  {renderResizeHandle("country")}
+                </th>
+                <th className="relative px-1.5 py-2.5">
+                  <span>섹터</span>
+                  {renderResizeHandle("sector")}
+                </th>
+                <th className="relative px-1.5 py-2.5">
+                  <span>산업</span>
+                  {renderResizeHandle("industry")}
+                </th>
                 {renderSortableHeader(
                   "latestRevenue",
+                  "revenue",
                   "매출액",
                   "px-1.5 py-2.5 text-right"
                 )}
                 {renderSortableHeader(
                   "latestNetIncome",
+                  "netIncome",
                   "순이익",
                   "px-1.5 py-2.5 text-right"
                 )}
                 {renderSortableHeader(
                   "latestTotalAssets",
+                  "totalAssets",
                   "총자산",
                   "px-1.5 py-2.5 text-right"
                 )}
                 {renderSortableHeader(
                   "latestTotalLiabilities",
+                  "totalLiabilities",
                   "총부채",
                   "px-1.5 py-2.5 text-right"
                 )}
-                <th className="px-1.5 py-2.5 text-center">재무제표</th>
+                <th className="relative px-1.5 py-2.5 text-center">
+                  <span>재무제표</span>
+                  {renderResizeHandle("actions", true)}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
