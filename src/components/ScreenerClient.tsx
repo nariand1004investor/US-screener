@@ -556,7 +556,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
   return (
     <div className="min-h-screen bg-white text-slate-900">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3.5 sm:px-6">
           <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1">
             <div className="flex items-center gap-2">
               <BarChart3 className="h-5 w-5 shrink-0 text-[#1d68b8]" />
@@ -665,60 +665,74 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1440px] px-4 py-4 sm:px-6">
+      <main className="mx-auto max-w-[1680px] px-4 py-4 sm:px-6">
         <div
           ref={tableContainerRef}
           className="max-h-[calc(100vh-152px)] overflow-auto rounded-lg border border-slate-200 bg-white"
         >
-          <table className="w-full min-w-[1100px] border-collapse text-left text-[12.5px]">
+          <table className="w-full min-w-[1200px] table-fixed border-collapse text-left text-[12.5px]">
+            <colgroup>
+              <col className="w-[42px]" />
+              <col className="w-[64px]" />
+              <col />
+              <col className="w-[86px]" />
+              <col className="w-[66px]" />
+              <col className="w-[72px]" />
+              <col className="w-[64px]" />
+              <col className="w-[86px]" />
+              <col className="w-[124px]" />
+              <col className="w-[84px]" />
+              <col className="w-[84px]" />
+              <col className="w-[84px]" />
+              <col className="w-[84px]" />
+              <col className="w-[74px]" />
+            </colgroup>
             <thead className="sticky top-0 z-20 bg-white text-[11.5px] font-semibold text-slate-500 whitespace-nowrap shadow-[inset_0_-1px_0_0_#e2e8f0]">
               <tr>
-                <th className="w-10 px-1.5 py-2.5 text-right">순위</th>
-                <th className="w-[60px] px-1.5 py-2.5">티커</th>
-                <th className="min-w-[138px] px-1.5 py-2.5">기업명</th>
+                <th className="px-1.5 py-2.5 text-right">순위</th>
+                <th className="px-1.5 py-2.5">티커</th>
+                <th className="pl-1.5 pr-3 py-2.5">기업명</th>
                 {renderSortableHeader(
                   "marketCap",
                   "시가총액",
-                  "w-[88px] px-1.5 py-2.5 text-right"
+                  "px-1.5 py-2.5 text-right"
                 )}
                 {renderSortableHeader(
                   "per",
                   "PER",
-                  "w-[64px] px-1.5 py-2.5 text-right",
+                  "px-1.5 py-2.5 text-right",
                   HEADER_METRIC_TOOLTIP
                 )}
                 {renderSortableHeader(
                   "dividendYield",
                   "배당률",
-                  "w-[66px] px-1.5 py-2.5 text-right",
+                  "px-1.5 py-2.5 text-right",
                   HEADER_METRIC_TOOLTIP
                 )}
-                <th className="w-[58px] px-1.5 py-2.5">국가</th>
-                <th className="w-[66px] px-1.5 py-2.5">섹터</th>
-                <th className="min-w-[106px] px-1.5 py-2.5">산업</th>
+                <th className="px-1.5 py-2.5">국가</th>
+                <th className="px-1.5 py-2.5">섹터</th>
+                <th className="px-1.5 py-2.5">산업</th>
                 {renderSortableHeader(
                   "latestRevenue",
                   "매출액",
-                  "w-[80px] px-1.5 py-2.5 text-right"
+                  "px-1.5 py-2.5 text-right"
                 )}
                 {renderSortableHeader(
                   "latestNetIncome",
                   "순이익",
-                  "w-[80px] px-1.5 py-2.5 text-right"
+                  "px-1.5 py-2.5 text-right"
                 )}
                 {renderSortableHeader(
                   "latestTotalAssets",
                   "총자산",
-                  "w-[80px] px-1.5 py-2.5 text-right"
+                  "px-1.5 py-2.5 text-right"
                 )}
                 {renderSortableHeader(
                   "latestTotalLiabilities",
                   "총부채",
-                  "w-[80px] px-1.5 py-2.5 text-right"
+                  "px-1.5 py-2.5 text-right"
                 )}
-                <th className="w-[74px] px-1.5 py-2.5 text-center">
-                  재무제표
-                </th>
+                <th className="px-1.5 py-2.5 text-center">재무제표</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -801,7 +815,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                       <td className="px-1.5 py-2 font-bold text-[#1d68b8] whitespace-nowrap">
                         {stock.ticker}
                       </td>
-                      <td className="px-1.5 py-2 text-slate-800">
+                      <td className="min-w-0 pl-0.5 pr-3 py-2 text-slate-800">
                         <CompanyHoverCell
                           ticker={stock.ticker}
                           company={stock.company}
@@ -853,19 +867,19 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                         />
                       </td>
                       <td
-                        className="max-w-[58px] truncate px-1.5 py-2 text-slate-700"
+                        className="truncate px-1.5 py-2 text-slate-700"
                         title={countryKo}
                       >
                         {countryKo}
                       </td>
                       <td
-                        className="max-w-[66px] truncate px-1.5 py-2 text-slate-700"
+                        className="truncate px-1.5 py-2 text-slate-700"
                         title={sectorKo}
                       >
                         {sectorKo}
                       </td>
                       <td
-                        className="max-w-[122px] truncate px-1.5 py-2 text-slate-600"
+                        className="truncate px-1.5 py-2 text-slate-600"
                         title={industryKo}
                       >
                         {industryKo}
