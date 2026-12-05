@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FileSpreadsheet,
   FileText,
+  Filter,
   KeyRound,
   Loader2,
   RotateCcw,
@@ -16,6 +17,16 @@ import {
   X,
 } from "lucide-react";
 import ApiKeyModal from "@/components/ApiKeyModal";
+import ColumnFilterPopover, {
+  isCategoryFilterKey,
+  NUMERIC_FILTER_META,
+  UNCLASSIFIED_LABEL,
+  type CategoryFilterKey,
+  type CategoryOption,
+  type FilterableColumnKey,
+  type NumericFilterKey,
+  type NumericRangeFilter,
+} from "@/components/ColumnFilterPopover";
 import CompanyHoverCell from "@/components/CompanyHoverCell";
 import DividendHoverCell from "@/components/DividendHoverCell";
 import MetricHoverCell, { type MetricKey } from "@/components/MetricHoverCell";
@@ -118,7 +129,107 @@ interface ScreenerClientProps {
 
 const PAGE_SIZE = 50;
 const GEMINI_API_KEY_STORAGE = "us_screener_gemini_api_key";
-const COL_WIDTHS_STORAGE_KEY = "us_screener_col_widths_v1";
+const COL_WIDTHS_STORAGE_KEY = "us_screener_col_widths_v2";
+
+function getCategoryDisplayValue(
+  stock: StockItem,
+  colKey: CategoryFilterKey
+): string {
+  let translated = "-";
+  if (colKey === "country") translated = translateCountry(stock.country);
+  else if (colKey === "sector") translated = translateSector(stock.sector);
+  else translated = translateIndustry(stock.industry);
+  const cleaned = translated.trim();
+  return !cleaned || cleaned === "-" ? UNCLASSIFIED_LABEL : cleaned;
+}
+
+const NUMERIC_FINANCIAL_STOCK_KEY: Record<
+  "revenue" | "netIncome" | "totalAssets" | "totalLiabilities",
+  | "latestRevenue"
+  | "latestNetIncome"
+  | "latestTotalAssets"
+  | "latestTotalLiabilities"
+> = {
+  revenue: "latestRevenue",
+  netIncome: "latestNetIncome",
+  totalAssets: "latestTotalAssets",
+  totalLiabilities: "latestTotalLiabilities",
+};
+
+function getNumericFilterValue(
+  stock: StockItem,
+  colKey: NumericFilterKey,
+  fxRates?: Record<string, number>
+): number | null {
+  if (colKey === "marketCap") {
+    return Number.isFinite(stock.marketCap) && stock.marketCap > 0
+      ? stock.marketCap / 1e8
+      : null;
+  }
+  if (colKey === "per") {
+    const val = stock.per;
+    return typeof val === "number" && Number.isFinite(val) && val > 0
+      ? val
+      : null;
+  }
+  if (colKey === "dividendYield") {
+    const val = stock.dividendYield;
+    return typeof val === "number" && Number.isFinite(val) && val > 0
+      ? val
+      : null;
+  }
+  const raw = stock[NUMERIC_FINANCIAL_STOCK_KEY[colKey]];
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+  const cur = (stock.currency || "USD").trim().toUpperCase();
+  if (cur === "USD") return raw / 1e8;
+  const rate = fxRates?.[cur];
+  if (typeof rate === "number" && Number.isFinite(rate) && rate > 0) {
+    return raw / rate / 1e8;
+  }
+  return null;
+}
+
+function matchesNumericFilter(
+  val: number | null,
+  filter: NumericRangeFilter
+): boolean {
+  if (val === null) return false;
+  if (filter.requirePositiveOnly) return val > 0;
+  if (filter.min !== undefined) {
+    if (filter.strictMin ? !(val > filter.min) : !(val >= filter.min)) {
+      return false;
+    }
+  }
+  if (filter.max !== undefined) {
+    if (filter.strictMax ? !(val < filter.max) : !(val <= filter.max)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function formatNumericChipLabel(
+  colKey: NumericFilterKey,
+  filter: NumericRangeFilter
+): string {
+  const meta = NUMERIC_FILTER_META[colKey];
+  if (filter.presetLabel) {
+    return `${meta.label}: ${filter.presetLabel}`;
+  }
+  const hasMin = filter.min !== undefined;
+  const hasMax = filter.max !== undefined;
+  const prefix = meta.unitLabel === "억 달러" ? "$" : "";
+  if (hasMin && hasMax) {
+    return `${meta.label}: ${prefix}${filter.min}~${prefix}${filter.max}${meta.unitSuffix}`;
+  }
+  if (hasMin) {
+    return `${meta.label}: ${prefix}${filter.min}${meta.unitSuffix} 이상`;
+  }
+  if (hasMax) {
+    return `${meta.label}: ~${prefix}${filter.max}${meta.unitSuffix}`;
+  }
+  return meta.label;
+}
 
 type ColumnKey =
   | "rank"
@@ -157,25 +268,30 @@ const COLUMN_CONFIG: Record<
   ColumnKey,
   { label: string; defaultWidth: number; minWidth: number; maxWidth: number }
 > = {
-  rank: { label: "순위", defaultWidth: 46, minWidth: 42, maxWidth: 96 },
-  ticker: { label: "티커", defaultWidth: 66, minWidth: 54, maxWidth: 140 },
-  company: { label: "기업명", defaultWidth: 236, minWidth: 110, maxWidth: 480 },
-  marketCap: { label: "시가총액", defaultWidth: 92, minWidth: 74, maxWidth: 180 },
-  per: { label: "PER", defaultWidth: 70, minWidth: 54, maxWidth: 140 },
-  dividendYield: { label: "배당률", defaultWidth: 76, minWidth: 58, maxWidth: 140 },
-  country: { label: "국가", defaultWidth: 66, minWidth: 50, maxWidth: 160 },
-  sector: { label: "섹터", defaultWidth: 90, minWidth: 64, maxWidth: 180 },
-  industry: { label: "산업", defaultWidth: 180, minWidth: 96, maxWidth: 380 },
-  revenue: { label: "매출액", defaultWidth: 92, minWidth: 70, maxWidth: 180 },
-  netIncome: { label: "순이익", defaultWidth: 92, minWidth: 70, maxWidth: 180 },
-  totalAssets: { label: "총자산", defaultWidth: 92, minWidth: 70, maxWidth: 180 },
+  rank: { label: "순위", defaultWidth: 42, minWidth: 40, maxWidth: 96 },
+  ticker: { label: "티커", defaultWidth: 62, minWidth: 52, maxWidth: 140 },
+  company: { label: "기업명", defaultWidth: 232, minWidth: 110, maxWidth: 480 },
+  marketCap: { label: "시가총액", defaultWidth: 94, minWidth: 82, maxWidth: 180 },
+  per: { label: "PER", defaultWidth: 74, minWidth: 64, maxWidth: 140 },
+  dividendYield: {
+    label: "배당률",
+    defaultWidth: 82,
+    minWidth: 72,
+    maxWidth: 140,
+  },
+  country: { label: "국가", defaultWidth: 66, minWidth: 56, maxWidth: 160 },
+  sector: { label: "섹터", defaultWidth: 88, minWidth: 68, maxWidth: 180 },
+  industry: { label: "산업", defaultWidth: 172, minWidth: 96, maxWidth: 380 },
+  revenue: { label: "매출액", defaultWidth: 94, minWidth: 80, maxWidth: 180 },
+  netIncome: { label: "순이익", defaultWidth: 94, minWidth: 80, maxWidth: 180 },
+  totalAssets: { label: "총자산", defaultWidth: 94, minWidth: 80, maxWidth: 180 },
   totalLiabilities: {
     label: "총부채",
-    defaultWidth: 92,
-    minWidth: 70,
+    defaultWidth: 94,
+    minWidth: 80,
     maxWidth: 180,
   },
-  actions: { label: "재무제표", defaultWidth: 78, minWidth: 68, maxWidth: 120 },
+  actions: { label: "재무제표", defaultWidth: 76, minWidth: 68, maxWidth: 120 },
 };
 
 const DEFAULT_COL_WIDTHS: Record<ColumnKey, number> = {
@@ -241,6 +357,17 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     () => ({ ...DEFAULT_COL_WIDTHS })
   );
   const [resizingCol, setResizingCol] = useState<ColumnKey | null>(null);
+  const [categoryFilters, setCategoryFilters] = useState<
+    Partial<Record<CategoryFilterKey, string[]>>
+  >({});
+  const [numericFilters, setNumericFilters] = useState<
+    Partial<Record<NumericFilterKey, NumericRangeFilter>>
+  >({});
+  const [openFilter, setOpenFilter] = useState<{
+    colKey: FilterableColumnKey;
+    top: number;
+    left: number;
+  } | null>(null);
   const [toast, setToast] = useState<{
     type: "error" | "success";
     message: string;
@@ -322,20 +449,91 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     };
   }, []);
 
+  const categoryOptionsByCol = useMemo<
+    Record<CategoryFilterKey, CategoryOption[]>
+  >(() => {
+    const buildOptions = (colKey: CategoryFilterKey): CategoryOption[] => {
+      const counts = new Map<string, number>();
+      for (const stock of data.stocks) {
+        const val = getCategoryDisplayValue(stock, colKey);
+        counts.set(val, (counts.get(val) ?? 0) + 1);
+      }
+      return Array.from(counts.entries())
+        .map(([value, count]) => ({ value, count }))
+        .sort((a, b) => {
+          if (a.value === UNCLASSIFIED_LABEL && b.value !== UNCLASSIFIED_LABEL)
+            return 1;
+          if (b.value === UNCLASSIFIED_LABEL && a.value !== UNCLASSIFIED_LABEL)
+            return -1;
+          if (b.count !== a.count) return b.count - a.count;
+          return a.value.localeCompare(b.value, "ko");
+        });
+    };
+
+    return {
+      country: buildOptions("country"),
+      sector: buildOptions("sector"),
+      industry: buildOptions("industry"),
+    };
+  }, [data.stocks]);
+
+  const categoryFilterSets = useMemo(() => {
+    const sets: Partial<Record<CategoryFilterKey, Set<string>>> = {};
+    (["country", "sector", "industry"] as CategoryFilterKey[]).forEach(
+      (colKey) => {
+        const selected = categoryFilters[colKey];
+        if (selected !== undefined) {
+          sets[colKey] = new Set(selected);
+        }
+      }
+    );
+    return sets;
+  }, [categoryFilters]);
+
   const filteredStocks = useMemo(() => {
     const raw = searchQuery.trim().toLowerCase();
-    if (!raw) return data.stocks;
     const alt = raw.replace(/\./g, "-");
+    const activeCatEntries = (
+      Object.entries(categoryFilterSets) as [CategoryFilterKey, Set<string>][]
+    ).filter(([, set]) => Boolean(set));
+    const activeNumEntries = (
+      Object.entries(numericFilters) as [NumericFilterKey, NumericRangeFilter][]
+    ).filter(([, filter]) => Boolean(filter));
+
+    if (!raw && activeCatEntries.length === 0 && activeNumEntries.length === 0) {
+      return data.stocks;
+    }
+
     return data.stocks.filter((stock) => {
-      const ticker = stock.ticker.toLowerCase();
-      const company = stock.company.toLowerCase();
-      return (
-        ticker.includes(raw) ||
-        ticker.replace(/\./g, "-").includes(alt) ||
-        company.includes(raw)
-      );
+      if (raw) {
+        const ticker = stock.ticker.toLowerCase();
+        const company = stock.company.toLowerCase();
+        const matchesQuery =
+          ticker.includes(raw) ||
+          ticker.replace(/\./g, "-").includes(alt) ||
+          company.includes(raw);
+        if (!matchesQuery) return false;
+      }
+
+      for (const [colKey, allowedSet] of activeCatEntries) {
+        const val = getCategoryDisplayValue(stock, colKey);
+        if (!allowedSet.has(val)) return false;
+      }
+
+      for (const [colKey, numFilter] of activeNumEntries) {
+        const numVal = getNumericFilterValue(stock, colKey, data.fxRates);
+        if (!matchesNumericFilter(numVal, numFilter)) return false;
+      }
+
+      return true;
     });
-  }, [data.stocks, searchQuery]);
+  }, [
+    data.stocks,
+    data.fxRates,
+    searchQuery,
+    categoryFilterSets,
+    numericFilters,
+  ]);
 
   const sortedStocks = useMemo(() => {
     const list = [...filteredStocks];
@@ -442,6 +640,103 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
     colWidthsRef.current = nextWidths;
     setColWidths(nextWidths);
     persistColWidths(nextWidths);
+  };
+
+  useEffect(() => {
+    if (!openFilter) return;
+    const handleClose = () => setOpenFilter(null);
+    const tableEl = tableContainerRef.current;
+    tableEl?.addEventListener("scroll", handleClose);
+    window.addEventListener("resize", handleClose);
+    return () => {
+      tableEl?.removeEventListener("scroll", handleClose);
+      window.removeEventListener("resize", handleClose);
+    };
+  }, [openFilter]);
+
+  const handleOpenFilter = (
+    colKey: FilterableColumnKey,
+    e: React.MouseEvent<HTMLButtonElement>
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (openFilter?.colKey === colKey) {
+      setOpenFilter(null);
+      return;
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const isCat = isCategoryFilterKey(colKey);
+    const popWidth = isCat ? 280 : 276;
+    const popHeight = isCat ? 388 : 272;
+    const margin = 12;
+    const gap = 6;
+
+    const preferredLeft =
+      rect.left + popWidth <= window.innerWidth - margin
+        ? rect.left
+        : rect.right - popWidth;
+    const left = Math.max(
+      margin,
+      Math.min(preferredLeft, window.innerWidth - popWidth - margin)
+    );
+    const openBelow =
+      rect.bottom + gap + popHeight <= window.innerHeight - margin;
+    const top = openBelow
+      ? rect.bottom + gap
+      : Math.max(margin, rect.top - popHeight - gap);
+
+    setActiveHoverKey(null);
+    setExcelMenu(null);
+    setOpenFilter({ colKey, top, left });
+  };
+
+  const resetPaginationAfterFilter = () => {
+    setCurrentPage(1);
+    setPageInput("1");
+    setActiveHoverKey(null);
+    setExcelMenu(null);
+    tableContainerRef.current?.scrollTo({ top: 0 });
+  };
+
+  const handleCategoryFilterChange = (
+    colKey: CategoryFilterKey,
+    next: string[] | undefined
+  ) => {
+    setCategoryFilters((prev) => {
+      const updated = { ...prev };
+      if (next === undefined) {
+        delete updated[colKey];
+      } else {
+        updated[colKey] = next;
+      }
+      return updated;
+    });
+    resetPaginationAfterFilter();
+  };
+
+  const handleNumericFilterChange = (
+    colKey: NumericFilterKey,
+    next: NumericRangeFilter | undefined
+  ) => {
+    setNumericFilters((prev) => {
+      const updated = { ...prev };
+      if (next === undefined) {
+        delete updated[colKey];
+      } else {
+        updated[colKey] = next;
+      }
+      return updated;
+    });
+    resetPaginationAfterFilter();
+  };
+
+  const handleResetAllFilters = () => {
+    setCategoryFilters({});
+    setNumericFilters({});
+    setOpenFilter(null);
+    resetPaginationAfterFilter();
   };
 
   const handleSortClick = (key: SortKey) => {
@@ -701,7 +996,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
   };
 
   const hasApiKey = apiKey.trim().length > 0;
-  const isFiltered = searchQuery.trim().length > 0;
+  const hasSearchQuery = searchQuery.trim().length > 0;
   const showingFrom = sortedStocks.length === 0 ? 0 : startIndex + 1;
   const showingTo = startIndex + pageStocks.length;
   const totalTableWidth = useMemo(
@@ -715,6 +1010,77 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
       ),
     [colWidths]
   );
+
+  const activeFilterChips = useMemo(() => {
+    const chips: { key: FilterableColumnKey; label: string }[] = [];
+    const catKeys: CategoryFilterKey[] = ["country", "sector", "industry"];
+    for (const k of catKeys) {
+      const selected = categoryFilters[k];
+      if (selected === undefined) continue;
+      const colName = COLUMN_CONFIG[k].label;
+      let summary = "";
+      if (selected.length === 0) {
+        summary = "선택 없음";
+      } else if (selected.length === 1) {
+        summary = selected[0];
+      } else {
+        summary = `${selected[0]} 외 ${selected.length - 1}`;
+      }
+      chips.push({ key: k, label: `${colName}: ${summary}` });
+    }
+    const numKeys: NumericFilterKey[] = [
+      "marketCap",
+      "per",
+      "dividendYield",
+      "revenue",
+      "netIncome",
+      "totalAssets",
+      "totalLiabilities",
+    ];
+    for (const k of numKeys) {
+      const f = numericFilters[k];
+      if (!f) continue;
+      chips.push({ key: k, label: formatNumericChipLabel(k, f) });
+    }
+    return chips;
+  }, [categoryFilters, numericFilters]);
+
+  const hasActiveColumnFilters = activeFilterChips.length > 0;
+  const isFiltered = hasSearchQuery || hasActiveColumnFilters;
+
+  const isColumnFilterActive = (colKey: FilterableColumnKey): boolean => {
+    if (isCategoryFilterKey(colKey)) {
+      return categoryFilters[colKey] !== undefined;
+    }
+    return numericFilters[colKey] !== undefined;
+  };
+
+  const renderFilterButton = (colKey: FilterableColumnKey) => {
+    const active = isColumnFilterActive(colKey);
+    const isOpen = openFilter?.colKey === colKey;
+    const label = COLUMN_CONFIG[colKey].label;
+    return (
+      <button
+        type="button"
+        data-filter-trigger={colKey}
+        aria-label={`${label} 필터`}
+        aria-expanded={isOpen}
+        title={`${label} 필터`}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onClick={(e) => handleOpenFilter(colKey, e)}
+        className={`inline-flex shrink-0 items-center justify-center rounded p-0.5 transition-colors focus:outline-none ${
+          active || isOpen
+            ? "bg-[#e8f1fb] text-[#1d68b8]"
+            : "text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+        }`}
+      >
+        <Filter className={`h-3 w-3 ${active ? "fill-[#1d68b8]/20" : ""}`} />
+      </button>
+    );
+  };
 
   const renderResizeHandle = (colKey: ColumnKey, isLastColumn = false) => {
     const isDraggingThis = resizingCol === colKey;
@@ -767,37 +1133,40 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
 
     return (
       <th className={`relative ${thClassName}`} aria-sort={ariaSort}>
-        <div className="group relative inline-flex items-center justify-end pr-0.5">
-          <button
-            type="button"
-            onClick={() => handleSortClick(key)}
-            title={tooltipText}
-            className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 -mx-1 transition-colors focus:outline-none ${
-              isActive
-                ? "font-bold text-[#1d68b8]"
-                : "text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-            }`}
-          >
-            <span>{label}</span>
-            <span
-              aria-hidden="true"
-              className={`text-[10px] leading-none ${
+        <div className="flex items-center justify-end gap-0.5 pr-1">
+          <div className="group relative inline-flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => handleSortClick(key)}
+              title={tooltipText}
+              className={`inline-flex items-center gap-0.5 rounded px-0.5 py-0.5 transition-colors focus:outline-none ${
                 isActive
-                  ? "text-[#1d68b8]"
-                  : "text-slate-400 opacity-0 transition-opacity group-hover:opacity-100"
+                  ? "font-bold text-[#1d68b8]"
+                  : "text-slate-500 hover:bg-slate-100 hover:text-slate-800"
               }`}
             >
-              {isActive ? (sortConfig.dir === "asc" ? "▲" : "▼") : "⇅"}
-            </span>
-          </button>
-          {tooltipText && (
-            <div
-              role="tooltip"
-              className="pointer-events-none absolute right-0 top-full z-30 mt-1.5 hidden w-max max-w-[235px] whitespace-normal rounded-md border border-slate-200 bg-slate-900 px-2.5 py-1.5 text-left text-[11px] font-normal leading-snug text-white shadow-lg group-hover:block"
-            >
-              {tooltipText}
-            </div>
-          )}
+              <span>{label}</span>
+              <span
+                aria-hidden="true"
+                className={`text-[10px] leading-none ${
+                  isActive
+                    ? "text-[#1d68b8]"
+                    : "text-slate-400 opacity-0 transition-opacity group-hover:opacity-100"
+                }`}
+              >
+                {isActive ? (sortConfig.dir === "asc" ? "▲" : "▼") : "⇅"}
+              </span>
+            </button>
+            {tooltipText && (
+              <div
+                role="tooltip"
+                className="pointer-events-none absolute right-0 top-full z-30 mt-1.5 hidden w-max max-w-[235px] whitespace-normal rounded-md border border-slate-200 bg-slate-900 px-2.5 py-1.5 text-left text-[11px] font-normal leading-snug text-white shadow-lg group-hover:block"
+              >
+                {tooltipText}
+              </div>
+            )}
+          </div>
+          {renderFilterButton(colKey as FilterableColumnKey)}
         </div>
         {renderResizeHandle(colKey)}
       </th>
@@ -819,7 +1188,10 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
               <span>기준일 {formatUpdatedAt(data.updatedAt)}</span>
               <span className="text-slate-300">|</span>
               <span className="tabular-nums">
-                {isFiltered ? (
+                {isFiltered && (
+                <strong className="sr-only">필터 활성화됨</strong>
+              )}
+              {isFiltered ? (
                   <>
                     총 {data.totalCount.toLocaleString()}개 중{" "}
                     <strong className="font-semibold text-[#1d68b8]">
@@ -878,7 +1250,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                 aria-label="티커 또는 기업명 검색"
                 className="w-full rounded-md border border-slate-300 bg-white py-1.5 pl-9 pr-8 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#1d68b8] focus:outline-none focus:ring-2 focus:ring-[#1d68b8]/15"
               />
-              {isFiltered && (
+              {hasSearchQuery && (
                 <button
                   type="button"
                   onClick={() => handleSearchChange("")}
@@ -917,23 +1289,63 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
       </header>
 
       <main className="mx-auto max-w-[1440px] px-4 py-4 sm:px-6">
-        {hasCustomColWidths && (
-          <div className="mb-2 flex items-center justify-end">
-            <button
-              type="button"
-              onClick={handleResetAllColumns}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 shadow-xs transition-colors hover:border-[#1d68b8]/40 hover:bg-[#f1f6fc] hover:text-[#1d68b8]"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>열 너비 초기화</span>
-            </button>
+        {(hasActiveColumnFilters || hasCustomColWidths) && (
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {hasActiveColumnFilters && (
+                <>
+                  <span className="font-medium text-slate-600 tabular-nums">
+                    필터 결과{" "}
+                    <strong className="font-semibold text-[#1d68b8]">
+                      {sortedStocks.length.toLocaleString()}
+                    </strong>
+                    개 / 총 {data.totalCount.toLocaleString()}개
+                  </span>
+                  {activeFilterChips.map((chip) => (
+                    <button
+                      key={chip.key}
+                      type="button"
+                      onClick={() => {
+                        if (isCategoryFilterKey(chip.key)) {
+                          handleCategoryFilterChange(chip.key, undefined);
+                        } else {
+                          handleNumericFilterChange(chip.key, undefined);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#1d68b8]/30 bg-[#f1f6fc] px-2.5 py-0.5 text-[11px] font-medium text-[#1d68b8] transition-colors hover:border-[#1d68b8]/60 hover:bg-[#e8f1fb]"
+                    >
+                      <span>{chip.label}</span>
+                      <X className="h-3 w-3" />
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={handleResetAllFilters}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>전체 필터 초기화</span>
+                  </button>
+                </>
+              )}
+            </div>
+            {hasCustomColWidths && (
+              <button
+                type="button"
+                onClick={handleResetAllColumns}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 shadow-xs transition-colors hover:border-[#1d68b8]/40 hover:bg-[#f1f6fc] hover:text-[#1d68b8]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>열 너비 초기화</span>
+              </button>
+            )}
           </div>
         )}
         <div
           ref={tableContainerRef}
           className={`${
-            hasCustomColWidths
-              ? "max-h-[calc(100vh-184px)]"
+            hasActiveColumnFilters || hasCustomColWidths
+              ? "max-h-[calc(100vh-186px)]"
               : "max-h-[calc(100vh-152px)]"
           } overflow-auto rounded-lg border border-slate-200 bg-white`}
         >
@@ -981,15 +1393,24 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                   HEADER_METRIC_TOOLTIP
                 )}
                 <th className="relative px-1.5 py-2.5">
-                  <span>국가</span>
+                  <div className="flex items-center justify-between gap-1 pr-1">
+                    <span>국가</span>
+                    {renderFilterButton("country")}
+                  </div>
                   {renderResizeHandle("country")}
                 </th>
                 <th className="relative px-1.5 py-2.5">
-                  <span>섹터</span>
+                  <div className="flex items-center justify-between gap-1 pr-1">
+                    <span>섹터</span>
+                    {renderFilterButton("sector")}
+                  </div>
                   {renderResizeHandle("sector")}
                 </th>
                 <th className="relative px-1.5 py-2.5">
-                  <span>산업</span>
+                  <div className="flex items-center justify-between gap-1 pr-1">
+                    <span>산업</span>
+                    {renderFilterButton("industry")}
+                  </div>
                   {renderResizeHandle("industry")}
                 </th>
                 {renderSortableHeader(
@@ -1030,16 +1451,30 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                     className="px-4 py-14 text-center text-sm text-slate-500"
                   >
                     <p>
-                      &ldquo;{searchQuery.trim()}&rdquo;에 해당하는 기업이
-                      없습니다.
+                      {hasSearchQuery
+                        ? `“${searchQuery.trim()}”에 해당하는 기업이 없습니다.`
+                        : "선택한 필터 조건에 해당하는 기업이 없습니다."}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => handleSearchChange("")}
-                      className="mt-2 inline-flex items-center rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      검색 초기화
-                    </button>
+                    <div className="mt-2 flex items-center justify-center gap-2">
+                      {hasSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => handleSearchChange("")}
+                          className="inline-flex items-center rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          검색 초기화
+                        </button>
+                      )}
+                      {hasActiveColumnFilters && (
+                        <button
+                          type="button"
+                          onClick={handleResetAllFilters}
+                          className="inline-flex items-center rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          전체 필터 초기화
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ) : (
@@ -1324,6 +1759,32 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
           </div>
         </div>
       </main>
+
+      {openFilter && (
+        <ColumnFilterPopover
+          colKey={openFilter.colKey}
+          top={openFilter.top}
+          left={openFilter.left}
+          categoryOptions={
+            isCategoryFilterKey(openFilter.colKey)
+              ? categoryOptionsByCol[openFilter.colKey]
+              : undefined
+          }
+          selectedValues={
+            isCategoryFilterKey(openFilter.colKey)
+              ? categoryFilters[openFilter.colKey]
+              : undefined
+          }
+          numericFilter={
+            !isCategoryFilterKey(openFilter.colKey)
+              ? numericFilters[openFilter.colKey]
+              : undefined
+          }
+          onChangeCategory={handleCategoryFilterChange}
+          onChangeNumeric={handleNumericFilterChange}
+          onClose={() => setOpenFilter(null)}
+        />
+      )}
 
       {excelMenu && (
         <div
