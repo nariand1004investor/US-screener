@@ -9,6 +9,26 @@ function makeUrl(hostParts, pathPart) {
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&#160;|&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#(?:39|8216|8217);|&(?:apos|lsquo|rsquo);/gi, "'")
+    .replace(/&#(?:8220|8221);|&(?:ldquo|rdquo);/gi, '"')
+    .replace(/&#(?:8211|8212);|&(?:ndash|mdash);/gi, '-')
+    .replace(/&#(\d+);/g, (m, dec) => {
+      const code = Number(dec);
+      return code === 160 ? ' ' : Number.isFinite(code) ? String.fromCodePoint(code) : m;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (m, hex) => {
+      const code = parseInt(hex, 16);
+      return code === 160 ? ' ' : Number.isFinite(code) ? String.fromCodePoint(code) : m;
+    });
+}
+
 // 1. 재무상태표(BS)에서 제외할 순수 취득원가(Gross) 및 단독 감가상각누계액 태그 (수치 로직 100% 동일)
 const BS_GROSS_AND_ACCUM_EXCLUDE = new Set([
   'PropertyPlantAndEquipmentGross',
@@ -66,6 +86,7 @@ const HISTORICAL_SYNONYM_GROUPS = [
     'LoansAndLeasesReceivableAllowance',
     'AllowanceForLoanAndLeaseLossesRealEstate',
   ],
+  ['AccountsAndOtherReceivablesNetCurrent', 'ReceivablesNetCurrent', 'AccountsReceivableNetCurrent'],
   ['LoansAndLeasesReceivableNetReportedAmount', 'NotesReceivableNet'],
   ['TimeDepositsPlacedAndOtherShortTermInvestments', 'OtherShortTermInvestments'],
   [
@@ -133,6 +154,8 @@ const HISTORICAL_SYNONYM_GROUPS = [
     'IncomeLossFromDiscontinuedOperationsNetOfTaxAttributableToReportingEntity',
   ],
   ['AssetImpairmentCharges', 'ImpairmentOfOilAndGasProperties'],
+  ['InventoryWriteDown', 'ProductionRelatedImpairmentsOrCharges'],
+  ['IncreaseDecreaseInAccountsAndOtherReceivables', 'IncreaseDecreaseInReceivables', 'IncreaseDecreaseInAccountsReceivable'],
   ['EarningsPerShareBasic', 'IncomeLossFromContinuingOperationsPerBasicShare'],
   ['EarningsPerShareDiluted', 'IncomeLossFromContinuingOperationsPerDilutedShare'],
 ];
@@ -151,6 +174,7 @@ const MERGE_ONLY_SYNONYM_GROUPS = [
   ['PaymentsOfDividendsCommonStock', 'PaymentsOfOrdinaryDividendsCommonStock'],
   ['GainLossOnSalesOfLoansNet', 'GainLossOnSaleOfLoansAndLeases'],
   ['MarketableSecuritiesCurrent', 'AvailableForSaleSecuritiesCurrent'],
+  ['AssetImpairmentCharges', 'OtherAssetImpairmentCharges'],
   [
     'EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents',
     'EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsIncludingDisposalGroupAndDiscontinuedOperations',
@@ -238,6 +262,8 @@ const STANDARD_KOR_DICT = {
   RestructuringCharges: { kor: '구조조정및기타비용(순액)', sign: 'raw' },
   RestructuringSettlementAndImpairmentProvisions: { kor: '구조조정및기타비용(순액)', sign: 'raw' },
   AssetImpairmentCharges: { kor: '자산손상차손', sign: 'raw' },
+  OtherAssetImpairmentCharges: { kor: '자산손상차손', sign: 'raw' },
+  InventoryWriteDown: { kor: '재고자산평가손실', sign: 'pos' },
   OperatingExpenses: { kor: '영업비용합계', sign: 'pos', bold: true },
   CostsAndExpenses: { kor: '총원가및영업비용', sign: 'pos', bold: true },
   OtherOperatingIncomeExpenseNet: { kor: '기타영업손익(순)', sign: 'raw' },
@@ -334,6 +360,9 @@ const STANDARD_KOR_DICT = {
   AccountsReceivableNetCurrent: { kor: '매출채권(순액)', sign: 'raw' },
   AllowanceForDoubtfulAccountsReceivableCurrent: { kor: '대손충당금(유동)', sign: 'neg' },
   ReceivablesNetCurrent: { kor: '매출채권(순액)', sign: 'raw' },
+  AccountsAndOtherReceivablesNetCurrent: { kor: '매출채권(순액)', sign: 'raw' },
+  UnbilledContractsReceivable: { kor: '미청구공사채권(계약자산)', sign: 'raw' },
+  ContractWithCustomerAssetNetCurrent: { kor: '계약자산(미청구공사채권)', sign: 'raw' },
   AccruedInvestmentIncomeReceivable: { kor: '고객및기타수취채권', sign: 'raw' },
   NontradeReceivablesCurrent: { kor: '미수금(비매출채권)', sign: 'raw' },
   InventoryNet: { kor: '재고자산', sign: 'raw' },
@@ -479,6 +508,8 @@ const STANDARD_KOR_DICT = {
   IncreaseDecreaseInTradingAssets: { kor: '단기매매및파생상품자산·부채의 순증감', sign: 'invert' },
   IncreaseDecreaseInTradingAccountAssets: { kor: '단기매매및파생상품자산·부채의 순증감', sign: 'invert' },
   IncreaseDecreaseInAccountsReceivable: { kor: '매출채권의 증감', sign: 'invert' },
+  IncreaseDecreaseInAccountsAndOtherReceivables: { kor: '매출채권의 증감', sign: 'invert' },
+  IncreaseDecreaseInContractWithCustomerAsset: { kor: '미청구공사채권(계약자산)의 증감', sign: 'invert' },
   IncreaseDecreaseInOtherReceivables: { kor: '기타수취채권의 증감', sign: 'invert' },
   IncreaseDecreaseInInventories: { kor: '재고자산의 증감', sign: 'invert' },
   IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets: { kor: '선급비용및기타유동자산의 증감', sign: 'invert' },
@@ -1139,8 +1170,14 @@ function matchExactKoreanAccountName(contextualLabel, tag = '', stmtType = '', r
     [/^intangible assets\s*[—\-–]\s*other,?\s*net$|^intangible assets,?\s*net$|^other intangible assets,?\s*net$|^intangible assets$/i,
       '무형자산(순액)'],
     [/^loans held-?for-?sale$/i, stmtType === 'CF' ? '매각예정대출채권의 순증감' : '매각예정대출채권'],
-    [/^accounts receivable,?\s*net$|^trade accounts receivable,?\s*net$/i,
+    [/^accounts receivable,?\s*net$|^trade accounts receivable,?\s*net$|^receivables?,?\s*net$|^receivables?$/i,
       stmtType === 'CF' ? '매출채권의 증감' : '매출채권(순액)'],
+    [/^unbilled receivables?$/i,
+      stmtType === 'CF' ? '미청구공사채권(계약자산)의 증감' : '미청구공사채권(계약자산)'],
+    [/^inventory\s+(?:impairment\s+)?write-?downs?(?:\s*[-–—]\s*restructuring)?$/i, '재고자산평가손실'],
+    [/^stock\s+employee\s+compensation\s+trust(?:\s*\(sect\))?$/i, '임직원보상신탁주식(SECT)'],
+    [/^supplemental\s+retirement\s+plan\s*(?:\(serp\)\s*)?trust$/i, '임직원퇴직신탁주식(SERP)'],
+    [/^class\s+([a-z0-9]+)\s+common\s+stock$/i, (_, cls) => `보통주자본금(Class ${cls.toUpperCase()})`],
     [/^inventories$|^inventory$|^merchandise inventories$/i,
       stmtType === 'CF' ? '재고자산의 증감' : '재고자산'],
     [/^prepaid expenses and other current assets$|^prepaid expenses$/i,
@@ -1326,7 +1363,9 @@ function matchExactKoreanAccountName(contextualLabel, tag = '', stmtType = '', r
   ];
 
   for (const [regex, kor] of exactRules) {
-    if (regex.test(raw)) return kor;
+    if (regex.test(raw)) {
+      return typeof kor === 'function' ? raw.replace(regex, kor) : kor;
+    }
   }
 
   return null;
@@ -2760,21 +2799,82 @@ async function discoverAll10KFilings(cik, factsObj, headers, preloadedSubData = 
 }
 
 // 15. 단일 10-K 공시의 R*.htm 추출 (MSA Safety 버전과 100% 동일하게 고정!)
-async function fetchWithSecRetry(url, fetchOpts, maxAttempts = 3) {
+let secRateQueueTail = Promise.resolve();
+let lastSecRequestAt = 0;
+const SEC_MIN_INTERVAL_MS = 125; // <= 8 req/sec (SEC Akamai limit is 10 req/sec)
+
+function enqueueSecPacedRequest(fn) {
+  const run = secRateQueueTail.then(async () => {
+    const now = Date.now();
+    const waitMs = lastSecRequestAt + SEC_MIN_INTERVAL_MS - now;
+    if (waitMs > 0) {
+      await delay(waitMs);
+    }
+    lastSecRequestAt = Date.now();
+    return fn();
+  });
+  secRateQueueTail = run.catch(() => {});
+  return run;
+}
+
+async function fetchWithSecRetry(url, fetchOpts, maxAttempts = 5) {
+  const isWwwSec = String(url || '').includes('www.sec.gov');
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const res = await fetch(url, fetchOpts);
+      const res = await (isWwwSec
+        ? enqueueSecPacedRequest(() => fetch(url, fetchOpts))
+        : fetch(url, fetchOpts));
       if (res.status !== 429 && res.status < 500) return res;
       if (attempt === maxAttempts) return res;
+      const retryAfterSec = Number(res.headers?.get?.('retry-after'));
+      if (Number.isFinite(retryAfterSec) && retryAfterSec > 0 && retryAfterSec <= 10) {
+        await delay(retryAfterSec * 1000);
+        continue;
+      }
     } catch (err) {
       if (attempt === maxAttempts) throw err;
     }
-    await delay(600 * attempt);
+    await delay(1000 * attempt);
   }
   return null;
 }
 
+const single10KRStatementCache = new Map();
+const MAX_10K_STATEMENT_CACHE = 300;
+
+let cachedSecTickerData = null;
+let cachedSecTickerFetchedAt = 0;
+const SEC_TICKER_CACHE_TTL_MS = 60 * 60 * 1000;
+
+async function fetchSecCompanyTickers(headers) {
+  if (
+    cachedSecTickerData &&
+    Date.now() - cachedSecTickerFetchedAt < SEC_TICKER_CACHE_TTL_MS
+  ) {
+    return cachedSecTickerData;
+  }
+  const tickerUrl = makeUrl(['www', 'sec', 'gov'], 'files/company_tickers.json');
+  const tickerRes = await fetchWithSecRetry(tickerUrl, { headers }, 5);
+  if (!tickerRes || !tickerRes.ok) {
+    if (cachedSecTickerData) return cachedSecTickerData;
+    throw new Error('SEC 기업 목록 서버에 연결할 수 없습니다.');
+  }
+  const json = await tickerRes.json();
+  cachedSecTickerData = json;
+  cachedSecTickerFetchedAt = Date.now();
+  return json;
+}
+
 async function fetchSingle10KRStatements(cikUnpadded, accessionNumber, factsObj, headers) {
+  const cacheKey = `${cikUnpadded}_${accessionNumber}`;
+  if (single10KRStatementCache.has(cacheKey)) {
+    const cached = single10KRStatementCache.get(cacheKey);
+    return {
+      IS: structuredClone(cached.IS),
+      BS: structuredClone(cached.BS),
+      CF: structuredClone(cached.CF),
+    };
+  }
   try {
     const accNoDashes = accessionNumber.replace(/-/g, '');
     const baseArchivePath = `Archives/edgar/data/${cikUnpadded}/${accNoDashes}`;
@@ -2851,9 +2951,7 @@ async function fetchSingle10KRStatements(cikUnpadded, accessionNumber, factsObj,
       const xbrlAuthMap = parseEmbeddedXbrlAuthRefs(html);
 
       const headerHtmlChunk = html.split(/<td[^>]*class=["']nump?["']/i)[0] || html.slice(0, 4500);
-      const headerMetaText = headerHtmlChunk
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/&#160;|&nbsp;/gi, ' ')
+      const headerMetaText = decodeHtmlEntities(headerHtmlChunk.replace(/<[^>]+>/g, ' '))
         .replace(/\s+/g, ' ');
 
       const dollarMeta = headerMetaText.replace(/shares\s+in\s+(?:thousands|millions|billions)/gi, ' ');
@@ -2889,9 +2987,7 @@ async function fetchSingle10KRStatements(cikUnpadded, accessionNumber, factsObj,
           if (/class=["']tl["']/i.test(th)) continue;
           const colspanMatch = th.match(/colspan=["']?(\d+)["']?/i);
           const colspan = colspanMatch ? Math.max(1, parseInt(colspanMatch[1], 10)) : 1;
-          const text = th
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/&#160;|&nbsp;/gi, ' ')
+          const text = decodeHtmlEntities(th.replace(/<[^>]+>/g, ' '))
             .replace(/\s+/g, ' ')
             .trim();
           const rowStartSlot = slot;
@@ -3120,6 +3216,7 @@ async function fetchSingle10KRStatements(cikUnpadded, accessionNumber, factsObj,
       let currentBsAbstract = '';
       const postLseDimRows = [];
       const postLseMezzRows = [];
+      const postLseEquityRows = [];
       const postLseExtraLiabRows = [];
       let pendingSkippedAccumDepr = null;
       const postIsLegalEntityNonOpRows = [];
@@ -3158,10 +3255,7 @@ async function fetchSingle10KRStatements(cikUnpadded, accessionNumber, factsObj,
           const plMatch = tr.match(/<td[^>]*class=["']pl[^"']*["'][^>]*>([\s\S]*?)<\/td>/i);
           if (plMatch) rawLabel = plMatch[1];
         }
-        rawLabel = rawLabel
-          .replace(/<[^>]+>/g, '')
-          .replace(/&amp;/g, '&')
-          .replace(/&#160;|&nbsp;/gi, ' ')
+        rawLabel = decodeHtmlEntities(rawLabel.replace(/<[^>]+>/g, ''))
           .replace(/\s+/g, ' ')
           .trim();
 
@@ -3672,6 +3766,44 @@ async function fetchSingle10KRStatements(cikUnpadded, accessionNumber, factsObj,
             postLseMezzRows.push(parsedRowObj);
           } else if (
             stmtType === 'BS' &&
+            !hasSegmentBS &&
+            !isMultiSegmentTable &&
+            rowType === 'USD' &&
+            !isTotalRow &&
+            (nonSegAxis === 'StatementClassOfStockAxis' ||
+              nonSegAxisName === 'StatementEquityComponentsAxis') &&
+            /^(?:CommonStockValue|PreferredStockValue|AdditionalPaidInCapital|AdditionalPaidInCapitalCommonStock|CommonStockIssuedEmployeeStockTrust|CommonStockSharesHeldInEmployeeTrust|TreasuryStockValue|TreasuryStockCommonValue|RetainedEarningsAccumulatedDeficit|AccumulatedOtherComprehensiveIncomeLossNetOfTax)$/i.test(
+              tag || ''
+            )
+          ) {
+            const cleanMember = String(nonSegMember || '')
+              .replace(/\s+/g, ' ')
+              .trim();
+            if (cleanMember) {
+              const isClassStockAxis = nonSegAxis === 'StatementClassOfStockAxis';
+              let eqLabel = cleanLabel;
+              if (
+                isClassStockAxis &&
+                (tag === 'CommonStockValue' || tag === 'PreferredStockValue')
+              ) {
+                eqLabel = /\b(?:common|preferred|stock)\b/i.test(cleanMember)
+                  ? cleanMember
+                  : `${cleanMember} - ${cleanLabel}`;
+              } else {
+                const strippedMember = cleanMember.replace(/\s*\([^)]*\)/g, '').trim();
+                if (!strippedMember || !eqLabel.toLowerCase().includes(strippedMember.toLowerCase())) {
+                  eqLabel = cleanMember;
+                }
+              }
+              parsedRowObj.companyLabel = eqLabel;
+              parsedRowObj.contextualLabel = eqLabel;
+              parsedRowObj.normLabel = normalizeLabel(eqLabel);
+              parsedRowObj.normContextualLabel = normalizeLabel(eqLabel);
+              parsedRowObj.bsSectionAbstract = 'EQUITY';
+              postLseEquityRows.push(parsedRowObj);
+            }
+          } else if (
+            stmtType === 'BS' &&
             ((nonSegAxis && nonSegAxis !== 'StatementClassOfStockAxis') ||
               /DisposalGroupIncludingDiscontinuedOperation/i.test(tag || '')) &&
             rowType === 'USD' &&
@@ -3766,7 +3898,7 @@ async function fetchSingle10KRStatements(cikUnpadded, accessionNumber, factsObj,
           const hasRemainingDimBsSection =
             remainingTrs.some((t) => /class=["']rh["']/i.test(t)) &&
             remainingTrs.some((t) =>
-              /Assets(?:Current|Noncurrent)Abstract|OtherAssetsAbstract|IntangibleAssetsAbstract|Liabilities(?:Current|Noncurrent)Abstract|RelatedPartyTransactionsByRelatedPartyAxis|VariableInterestEntities|ConsolidatedEntitiesAxis|LongTermDebt|AccountsReceivable|DisposalGroupIncludingDiscontinuedOperation|AssetsOfDisposalGroupIncludingDiscontinuedOperation|LiabilitiesOfDisposalGroupIncludingDiscontinuedOperation|TemporaryEquityCarryingAmount|RedeemableNoncontrollingInterest/i.test(
+              /Assets(?:Current|Noncurrent)Abstract|OtherAssetsAbstract|IntangibleAssetsAbstract|Liabilities(?:Current|Noncurrent)Abstract|StockholdersEquityAbstract|StatementClassOfStockAxis|StatementEquityComponentsAxis|CommonStockValue|PreferredStockValue|CommonStockIssuedEmployeeStockTrust|CommonStockSharesHeldInEmployeeTrust|RelatedPartyTransactionsByRelatedPartyAxis|VariableInterestEntities|ConsolidatedEntitiesAxis|LongTermDebt|AccountsReceivable|DisposalGroupIncludingDiscontinuedOperation|AssetsOfDisposalGroupIncludingDiscontinuedOperation|LiabilitiesOfDisposalGroupIncludingDiscontinuedOperation|TemporaryEquityCarryingAmount|RedeemableNoncontrollingInterest/i.test(
                 t
               )
             );
@@ -4116,6 +4248,7 @@ async function fetchSingle10KRStatements(cikUnpadded, accessionNumber, factsObj,
               for (const r of rows) delete r.rValuesByYear[yr];
               for (const pr of postLseDimRows) delete pr.rawNumbersByYear?.[yr];
               for (const pr of postLseMezzRows) delete pr.rawNumbersByYear?.[yr];
+              for (const pr of postLseEquityRows) delete pr.rawNumbersByYear?.[yr];
               for (const pr of postLseDebtRows) delete pr.rawNumbersByYear?.[yr];
               for (const pr of postLseExtraLiabRows) delete pr.rawNumbersByYear?.[yr];
             }
@@ -4668,6 +4801,190 @@ async function fetchSingle10KRStatements(cikUnpadded, accessionNumber, factsObj,
                 }
               }
               rows.splice(insertMezzIdx, 0, ...nonZeroMezz);
+            }
+          }
+        }
+      }
+
+      // BS 총부채·자본합계(LSE) 이후 클래스별 보통주/우선주·신탁주식 등 자본 구성항목 복원 (MOG.A 등)
+      if (stmtType === 'BS' && !hasSegmentBS && postLseEquityRows.length > 0) {
+        for (const pr of postLseEquityRows) {
+          for (const [yr, signedNum] of Object.entries(pr.rawNumbersByYear || {})) {
+            pr.rValuesByYear[yr] = Math.round(signedNum * verifiedDollarScale);
+          }
+          delete pr.rawNumbersByYear;
+        }
+        const nonZeroEqAdds = postLseEquityRows.filter((pr) =>
+          Object.values(pr.rValuesByYear || {}).some((v) => typeof v === 'number' && v !== 0)
+        );
+        if (nonZeroEqAdds.length > 0) {
+          let eqSubIdx = -1;
+          for (let i = rows.length - 1; i >= 0; i--) {
+            if (
+              !rows[i].dimKey &&
+              rows[i].isTotalRow &&
+              [
+                'StockholdersEquity',
+                'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest',
+                'PartnersCapital',
+                'PartnersCapitalIncludingPortionAttributableToNoncontrollingInterest',
+              ].includes(rows[i].tag)
+            ) {
+              eqSubIdx = i;
+              break;
+            }
+          }
+          if (eqSubIdx !== -1) {
+            const liabBoundaryIdx = rows.findIndex(
+              (r) =>
+                !r.dimKey &&
+                r.isTotalRow &&
+                ['Liabilities', 'LiabilitiesIncludingDeferredIncomeTaxes'].includes(r.tag)
+            );
+            const nclBoundaryIdx = rows.findIndex(
+              (r) => !r.dimKey && r.isTotalRow && r.tag === 'LiabilitiesNoncurrent'
+            );
+            const clBoundaryIdx = rows.findIndex(
+              (r) => !r.dimKey && r.isTotalRow && r.tag === 'LiabilitiesCurrent'
+            );
+            const searchFrom = Math.max(liabBoundaryIdx, nclBoundaryIdx, clBoundaryIdx);
+            let eqStartIdx = eqSubIdx;
+            for (let i = searchFrom + 1; i < eqSubIdx; i++) {
+              if (rows[i].rowType !== 'USD' || rows[i].isTotalRow) continue;
+              if (isMezzanineOrTemporaryEquityRow(rows[i].tag, rows[i].contextualLabel)) continue;
+              eqStartIdx = i;
+              break;
+            }
+
+            const existingEqRows = rows.slice(eqStartIdx, eqSubIdx);
+            const dedupedCandidates = nonZeroEqAdds.filter((cand) => {
+              return !existingEqRows.some((er) => {
+                if (er.normLabel && cand.normLabel && er.normLabel === cand.normLabel) return true;
+                if (
+                  er.tag &&
+                  cand.tag &&
+                  er.tag === cand.tag &&
+                  cand.nonSegAxisName === 'StatementEquityComponentsAxis'
+                ) {
+                  let overlaps = 0;
+                  let allEq = true;
+                  for (const yr of colYears) {
+                    const ev = er.rValuesByYear?.[yr];
+                    const cv = cand.rValuesByYear?.[yr];
+                    if (typeof ev !== 'number' || typeof cv !== 'number') continue;
+                    overlaps++;
+                    if (Math.abs(ev - cv) > 2) {
+                      allEq = false;
+                      break;
+                    }
+                  }
+                  if (overlaps > 0 && allEq) return true;
+                }
+                return false;
+              });
+            });
+
+            if (dedupedCandidates.length > 0) {
+              const evalEqGroup = (grpRows) => {
+                let improved = 0;
+                let worsened = 0;
+                let okFinal = 0;
+                for (const yr of colYears) {
+                  const eqVal = rows[eqSubIdx].rValuesByYear?.[yr];
+                  if (typeof eqVal !== 'number') continue;
+                  const addVals = grpRows
+                    .map((gr) => gr.rValuesByYear?.[yr])
+                    .filter((v) => typeof v === 'number');
+                  if (addVals.length === 0) continue;
+                  const addSum = addVals.reduce((a, b) => a + b, 0);
+                  if (addSum === 0) continue;
+                  let baseSum = 0;
+                  let baseCount = 0;
+                  for (let i = eqStartIdx; i < eqSubIdx; i++) {
+                    const br = rows[i];
+                    if (
+                      br.rowType !== 'USD' ||
+                      br.isTotalRow ||
+                      br.dimAxis === 'ProductOrServiceAxis' ||
+                      isMezzanineOrTemporaryEquityRow(br.tag, br.contextualLabel)
+                    ) {
+                      continue;
+                    }
+                    const bv = br.rValuesByYear?.[yr];
+                    if (typeof bv === 'number') {
+                      baseSum += bv;
+                      baseCount++;
+                    }
+                  }
+                  if (baseCount === 0) continue;
+                  const tol = Math.max(3, Math.ceil((baseCount + addVals.length + 1) * 0.6));
+                  const errBefore = Math.abs(baseSum - eqVal);
+                  const errAfter = Math.abs(baseSum + addSum - eqVal);
+                  if (errBefore > 3 && errAfter <= tol) {
+                    improved++;
+                    okFinal++;
+                  } else if (errBefore <= 3 && errAfter > tol) {
+                    worsened++;
+                  }
+                }
+                return improved > 0 && okFinal > 0 && worsened === 0;
+              };
+
+              let matchedEqAdds = evalEqGroup(dedupedCandidates) ? dedupedCandidates : null;
+              if (!matchedEqAdds && dedupedCandidates.length > 1) {
+                const maxSz = Math.min(4, dedupedCandidates.length);
+                const searchSub = (sz, start, picked) => {
+                  if (picked.length === sz) {
+                    const comb = picked.map((idx) => dedupedCandidates[idx]);
+                    return evalEqGroup(comb) ? comb : null;
+                  }
+                  for (let i = start; i < dedupedCandidates.length; i++) {
+                    picked.push(i);
+                    const res = searchSub(sz, i + 1, picked);
+                    if (res) return res;
+                    picked.pop();
+                  }
+                  return null;
+                };
+                for (let sz = 1; sz <= maxSz; sz++) {
+                  matchedEqAdds = searchSub(sz, 0, []);
+                  if (matchedEqAdds) break;
+                }
+              }
+
+              if (matchedEqAdds) {
+                const classAdds = [];
+                const compAdds = [];
+                for (const er of matchedEqAdds) {
+                  if (er.nonSegAxis === 'StatementClassOfStockAxis') {
+                    er.dimKey =
+                      'CLASS_' +
+                      (er.nonSegMember || 'OTHER').toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+                    er.isMainRow = false;
+                    classAdds.push(er);
+                  } else {
+                    er.nonSegAxis = '';
+                    er.nonSegAxisName = '';
+                    er.nonSegMember = '';
+                    er.dimKey = '';
+                    er.isMainRow = false;
+                    compAdds.push(er);
+                  }
+                }
+                if (compAdds.length > 0) {
+                  const aociIdx = rows.findIndex(
+                    (r, idx) =>
+                      idx >= eqStartIdx &&
+                      idx < eqSubIdx &&
+                      r.tag === 'AccumulatedOtherComprehensiveIncomeLossNetOfTax'
+                  );
+                  const compInsertPos = aociIdx !== -1 ? aociIdx : eqSubIdx;
+                  rows.splice(compInsertPos, 0, ...compAdds);
+                }
+                if (classAdds.length > 0) {
+                  rows.splice(eqStartIdx, 0, ...classAdds);
+                }
+              }
             }
           }
         }
@@ -5584,6 +5901,18 @@ async function fetchSingle10KRStatements(cikUnpadded, accessionNumber, factsObj,
       parseRHtmlTable(statementFiles.BS, 'BS'),
       parseRHtmlTable(statementFiles.CF, 'CF'),
     ]);
+
+    if (IS.length || BS.length || CF.length) {
+      if (single10KRStatementCache.size >= MAX_10K_STATEMENT_CACHE) {
+        const oldestKey = single10KRStatementCache.keys().next().value;
+        if (oldestKey) single10KRStatementCache.delete(oldestKey);
+      }
+      single10KRStatementCache.set(cacheKey, {
+        IS: structuredClone(IS),
+        BS: structuredClone(BS),
+        CF: structuredClone(CF),
+      });
+    }
 
     return { IS, BS, CF };
   } catch (e) {
@@ -6526,9 +6855,9 @@ async function fetchMultiYear10KStructure(cik, factsObj, headers, options = {}) 
     const cikUnpadded = String(parseInt(cik, 10));
     const parsedFilings = [];
 
-    for (let i = 0; i < all10Ks.length; i += 4) {
-      if (i > 0) await delay(120);
-      const batch = all10Ks.slice(i, i + 4);
+    for (let i = 0; i < all10Ks.length; i += 2) {
+      if (i > 0) await delay(220);
+      const batch = all10Ks.slice(i, i + 2);
       const results = await Promise.all(
         batch.map((f) => fetchSingle10KRStatements(cikUnpadded, f.accn, factsObj, headers))
       );
@@ -6600,6 +6929,80 @@ async function fetchMultiYear10KStructure(cik, factsObj, headers, options = {}) 
 
     if (parsedFilings.length === 0) return null;
 
+    // 각 연도 10-K 본문(R*.htm)에서 직접 추출된 회계연도 집합 기록 (CompanyFacts 주석 혼입 차단용)
+    const coveredRYearsByStmt = {
+      IS: new Set(),
+      BS: new Set(),
+      CF: new Set(),
+    };
+    for (const pf of parsedFilings) {
+      const isYrCounts = new Map();
+      for (const r of pf.IS || []) {
+        if (r.rowType !== 'USD' || r.dimMember) continue;
+        for (const [yrStr, v] of Object.entries(r.rValuesByYear || {})) {
+          if (typeof v !== 'number') continue;
+          const yn = Number(yrStr);
+          if (!Number.isFinite(yn)) continue;
+          isYrCounts.set(yn, (isYrCounts.get(yn) || 0) + 1);
+          if (
+            [
+              'Revenues',
+              'RevenueFromContractWithCustomerExcludingAssessedTax',
+              'RevenueFromContractWithCustomerIncludingAssessedTax',
+              'SalesRevenueNet',
+              'NetIncomeLoss',
+              'ProfitLoss',
+            ].includes(r.tag)
+          ) {
+            coveredRYearsByStmt.IS.add(yn);
+          }
+        }
+      }
+      for (const [yn, cnt] of isYrCounts.entries()) {
+        if (cnt >= 3) coveredRYearsByStmt.IS.add(yn);
+      }
+
+      for (const r of pf.BS || []) {
+        if (
+          r.rowType !== 'USD' ||
+          r.dimMember ||
+          !['Assets', 'LiabilitiesAndStockholdersEquity', 'AssetsCurrent'].includes(r.tag)
+        ) {
+          continue;
+        }
+        for (const [yrStr, v] of Object.entries(r.rValuesByYear || {})) {
+          const yn = Number(yrStr);
+          if (typeof v === 'number' && Number.isFinite(yn)) {
+            coveredRYearsByStmt.BS.add(yn);
+          }
+        }
+      }
+
+      const cfYrCounts = new Map();
+      for (const r of pf.CF || []) {
+        if (r.rowType !== 'USD' || r.dimMember) continue;
+        for (const [yrStr, v] of Object.entries(r.rValuesByYear || {})) {
+          if (typeof v !== 'number') continue;
+          const yn = Number(yrStr);
+          if (!Number.isFinite(yn)) continue;
+          cfYrCounts.set(yn, (cfYrCounts.get(yn) || 0) + 1);
+          if (
+            [
+              'NetCashProvidedByUsedInOperatingActivities',
+              'NetCashProvidedByUsedInOperatingActivitiesContinuingOperations',
+              'NetCashProvidedByUsedInInvestingActivities',
+              'NetCashProvidedByUsedInFinancingActivities',
+            ].includes(r.tag)
+          ) {
+            coveredRYearsByStmt.CF.add(yn);
+          }
+        }
+      }
+      for (const [yn, cnt] of cfYrCounts.entries()) {
+        if (cnt >= 3) coveredRYearsByStmt.CF.add(yn);
+      }
+    }
+
     for (const f of parsedFilings) {
       for (const stmtType of ['IS', 'BS', 'CF']) {
         for (const r of f[stmtType] || []) {
@@ -6625,6 +7028,13 @@ async function fetchMultiYear10KStructure(cik, factsObj, headers, options = {}) 
         let olderRows = parsedFilings[fIdx][stmtType] || [];
         const usedAnchorIndices = new Set();
         const olderToAnchorMap = new Map();
+        const preExistingYearsInAnchor = new Set();
+        for (const ar of anchorRows) {
+          if (!ar.isTotalRow || ar.rowType !== 'USD' || ar.dimMember) continue;
+          for (const [yKey, yVal] of Object.entries(ar.rValuesByYear || {})) {
+            if (typeof yVal === 'number') preExistingYearsInAnchor.add(String(yKey));
+          }
+        }
 
         const lockMatch = (oIdx, aIdx) => {
           usedAnchorIndices.add(aIdx);
@@ -7471,7 +7881,13 @@ async function fetchMultiYear10KStructure(cik, factsObj, headers, options = {}) 
                 continue;
               }
             }
-            if (!isMezz && !isIntermCfSub && or.rowType === 'USD' && !or.isTotalRow) {
+            if (
+              !isMezz &&
+              !isIntermCfSub &&
+              or.rowType === 'USD' &&
+              !or.isTotalRow &&
+              preExistingYearsInAnchor.has(String(yr))
+            ) {
               if (ownerSubForInsert?.lockedYears?.has(String(yr))) {
                 continue;
               }
@@ -7551,6 +7967,7 @@ async function fetchMultiYear10KStructure(cik, factsObj, headers, options = {}) 
       }
     }
 
+    baseStructure.coveredRYearsByStmt = coveredRYearsByStmt;
     return baseStructure;
   } catch (e) {
     return null;
@@ -7620,7 +8037,7 @@ function determineTenYearWindow(usGaap, actualStructure) {
 }
 
 // 19. CompanyFacts JSON에서 10개년 수치 추출 (수치 로직 100% 동일)
-function extract10YearSeriesForTag(
+export function extract10YearSeriesForTag(
   factsObj,
   prefix,
   tag,
@@ -7633,6 +8050,45 @@ function extract10YearSeriesForTag(
   if (!tag) return null;
   const usGaap = factsObj?.['us-gaap'] || {};
   const customTax = factsObj?.[prefix] || {};
+
+  // 비12월 결산 기업(예: 9월/6월/5월 결산)의 10-K BS 비교열 instant 프레임(CY2019Q3I 등) 판별용 결산월 추정
+  let modalFyeMonth = null;
+  if (stmtType === 'BS') {
+    const monthCounts = new Map();
+    const fyeTags = [
+      'Revenues',
+      'RevenueFromContractWithCustomerExcludingAssessedTax',
+      'NetIncomeLoss',
+      'NetCashProvidedByUsedInOperatingActivities',
+      'Assets',
+    ];
+    for (const ft of fyeTags) {
+      const fList = usGaap?.[ft]?.units?.USD;
+      if (!Array.isArray(fList)) continue;
+      for (const rec of fList) {
+        if ((rec.form !== '10-K' && rec.form !== '10-K/A') || !rec.end) continue;
+        if (ft !== 'Assets') {
+          if (!rec.start) continue;
+          const days = (new Date(rec.end) - new Date(rec.start)) / (1000 * 3600 * 24);
+          if (days < 250 || days > 400) continue;
+        } else if (rec.start) {
+          continue;
+        }
+        const m = parseInt(rec.end.slice(5, 7), 10);
+        if (Number.isFinite(m) && m >= 1 && m <= 12) {
+          monthCounts.set(m, (monthCounts.get(m) || 0) + 1);
+        }
+      }
+      if (ft !== 'Assets' && monthCounts.size > 0) break;
+    }
+    let bestCnt = 0;
+    for (const [m, cnt] of monthCounts.entries()) {
+      if (cnt > bestCnt) {
+        bestCnt = cnt;
+        modalFyeMonth = m;
+      }
+    }
+  }
 
   const synonymGroup = HISTORICAL_SYNONYM_GROUPS.find((grp) => grp.includes(tag));
   const candidateTags = synonymGroup
@@ -7676,6 +8132,14 @@ function extract10YearSeriesForTag(
       ) {
         return false;
       }
+      if (stmtType === 'BS' && modalFyeMonth && r.end) {
+        const endMonth = parseInt(r.end.slice(5, 7), 10);
+        if (Number.isFinite(endMonth)) {
+          const rawDist = Math.abs(endMonth - modalFyeMonth);
+          const circDist = Math.min(rawDist, 12 - rawDist);
+          if (circDist > 1) return false;
+        }
+      }
       if (stmtType !== 'BS' && r.start && r.end) {
         const days = (new Date(r.end) - new Date(r.start)) / (1000 * 3600 * 24);
         if (days < 250 || days > 400) return false;
@@ -7684,11 +8148,18 @@ function extract10YearSeriesForTag(
       const isEarlyFye = Boolean(
         r.end && /^20\d{2}-(?:01-(?:1[6-9]|2\d|3[01])|0[2-5]-\d{2})$/.test(r.end)
       );
+      let endYr = r.end ? parseInt(r.end.slice(0, 4), 10) : r.fy;
+      if (r.end && /^20\d{2}-01-(?:0[1-9]|1[0-5])$/.test(r.end)) endYr -= 1;
+
       if (r.frame) {
         const m = r.frame.match(/^CY(\d{4})(Q\d)?(I)?$/);
         if (m) {
           const frameYear = parseInt(m[1], 10);
           const qStr = m[2];
+          const isInstantFrame = m[3] === 'I';
+          if (stmtType === 'BS' && isInstantFrame) {
+            return endYr === year;
+          }
           if (qStr && qStr !== 'Q4') return false;
           if (!isEarlyFye) {
             return frameYear === year;
@@ -7696,13 +8167,14 @@ function extract10YearSeriesForTag(
         }
       }
 
-      let endYr = r.end ? parseInt(r.end.slice(0, 4), 10) : r.fy;
-      if (r.end && /^20\d{2}-01-(?:0[1-9]|1[0-5])$/.test(r.end)) endYr -= 1;
       return endYr === year;
     });
 
     if (matches.length === 0) return null;
-    matches.sort((a, b) => (a.filed || '').localeCompare(b.filed || ''));
+    matches.sort(
+      (a, b) =>
+        (a.filed || '').localeCompare(b.filed || '') || (Number(a.fy) || 0) - (Number(b.fy) || 0)
+    );
     const latest = matches[matches.length - 1];
     return typeof latest.val === 'number' ? { val: latest.val, unitKey } : null;
   };
@@ -8525,6 +8997,504 @@ async function alignAndTranslateWithGemini(itemsToTranslate, allSheetsRows, apiK
   return result;
 }
 
+export function auditAndGuardStatements(rawSheets, targetYears, ticker = '') {
+  const autoFixed = [];
+  const warningDetails = [];
+  let totalChecks = 0;
+  let okChecks = 0;
+
+  const isMainUsd = (r) =>
+    r &&
+    r.rowType === 'USD' &&
+    !r.dimMember &&
+    r.dimAxis !== 'ProductOrServiceAxis';
+
+  const valAt = (r, yi) => {
+    const v = r?.values?.[yi];
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  };
+
+  const sumRows = (rows, fromIdx, toIdx, yi, pred = () => true) => {
+    let sum = 0;
+    let count = 0;
+    for (let i = fromIdx; i < toIdx; i++) {
+      const r = rows[i];
+      if (!isMainUsd(r) || r.isTotalRow || r.isIntermediateWcSubtotal || !pred(r, i)) continue;
+      const v = valAt(r, yi);
+      if (v !== null) {
+        sum += v;
+        count++;
+      }
+    }
+    return { sum, count };
+  };
+
+  const tryPruneOne = (rows, fromIdx, toIdx, yi, year, targetDiff, tol, pred = () => true, sign = 1) => {
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = fromIdx; i < toIdx; i++) {
+        const r = rows[i];
+        if (!isMainUsd(r) || r.isTotalRow || r.isIntermediateWcSubtotal || !pred(r, i)) continue;
+        const isBackfilled = Boolean(r.backfilledYears?.has(String(year)));
+        if (pass === 0 && !isBackfilled) continue;
+        if (pass === 1 && r.isRecentAnchor) continue;
+        const v = valAt(r, yi);
+        if (v === null || v === 0) continue;
+        const newDiff = targetDiff - sign * v;
+        if (Math.abs(newDiff) <= Math.min(3, tol)) {
+          r.values[yi] = null;
+          autoFixed.push(`${r.stmtType}:${r.tag || r.companyLabel}(${year})`);
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  // 1. Balance Sheet Audit
+  const bs = rawSheets?.BS || [];
+  if (bs.length > 0) {
+    const caIdx = bs.findIndex((r) => isMainUsd(r) && r.isTotalRow && r.tag === 'AssetsCurrent');
+    const ncaIdx = bs.findIndex((r) => isMainUsd(r) && r.isTotalRow && r.tag === 'AssetsNoncurrent');
+    const aIdx = bs.findIndex((r) => isMainUsd(r) && r.isTotalRow && r.tag === 'Assets');
+    const clIdx = bs.findIndex((r) => isMainUsd(r) && r.isTotalRow && r.tag === 'LiabilitiesCurrent');
+    const nclIdx = bs.findIndex((r) => isMainUsd(r) && r.isTotalRow && r.tag === 'LiabilitiesNoncurrent');
+    const lIdx = bs.findIndex(
+      (r) =>
+        isMainUsd(r) &&
+        r.isTotalRow &&
+        (r.tag === 'Liabilities' || r.tag === 'LiabilitiesIncludingDeferredIncomeTaxes')
+    );
+    let eqIdx = -1;
+    for (let i = bs.length - 1; i >= 0; i--) {
+      if (
+        isMainUsd(bs[i]) &&
+        bs[i].isTotalRow &&
+        [
+          'StockholdersEquity',
+          'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest',
+          'PartnersCapital',
+          'PartnersCapitalIncludingPortionAttributableToNoncontrollingInterest',
+        ].includes(bs[i].tag)
+      ) {
+        eqIdx = i;
+        break;
+      }
+    }
+    const lseIdx = bs.findIndex(
+      (r) => isMainUsd(r) && r.isTotalRow && r.tag === 'LiabilitiesAndStockholdersEquity'
+    );
+
+    const recordCheck = (name, yr, diff, tol) => {
+      totalChecks++;
+      if (Math.abs(diff) <= tol) {
+        okChecks++;
+      } else {
+        warningDetails.push(`BS:${name}(${yr}) diff=${diff} tol=${tol}`);
+      }
+    };
+
+    for (let yi = 0; yi < targetYears.length; yi++) {
+      const yr = targetYears[yi];
+
+      if (caIdx > 0) {
+        const rep = valAt(bs[caIdx], yi);
+        if (rep !== null) {
+          let { sum, count } = sumRows(bs, 0, caIdx, yi);
+          let tol = Math.max(3, count);
+          if (Math.abs(sum - rep) > tol && tryPruneOne(bs, 0, caIdx, yi, yr, sum - rep, tol)) {
+            ({ sum, count } = sumRows(bs, 0, caIdx, yi));
+          }
+          if (count > 0) recordCheck('AssetsCurrent', yr, sum - rep, tol);
+        }
+      }
+
+      if (aIdx > 0) {
+        const repA = valAt(bs[aIdx], yi);
+        if (repA !== null) {
+          if (caIdx !== -1 && ncaIdx > caIdx && ncaIdx < aIdx) {
+            const ca = valAt(bs[caIdx], yi);
+            const nca = valAt(bs[ncaIdx], yi);
+            if (ca !== null && nca !== null) {
+              recordCheck('Assets(CA+NCA)', yr, ca + nca - repA, 3);
+            }
+          } else if (caIdx !== -1 && caIdx < aIdx) {
+            const ca = valAt(bs[caIdx], yi);
+            if (ca !== null) {
+              let { sum: ncaSum, count } = sumRows(bs, caIdx + 1, aIdx, yi);
+              const tol = Math.max(3, count + 1);
+              if (
+                Math.abs(ca + ncaSum - repA) > tol &&
+                tryPruneOne(bs, caIdx + 1, aIdx, yi, yr, ca + ncaSum - repA, tol)
+              ) {
+                ({ sum: ncaSum, count } = sumRows(bs, caIdx + 1, aIdx, yi));
+              }
+              if (count > 0) recordCheck('Assets', yr, ca + ncaSum - repA, tol);
+            }
+          }
+        }
+      }
+
+      if (clIdx !== -1) {
+        const clStart = aIdx !== -1 && aIdx < clIdx ? aIdx + 1 : 0;
+        const rep = valAt(bs[clIdx], yi);
+        if (rep !== null) {
+          const skipSp = (r) =>
+            !isMezzanineOrTemporaryEquityRow(r.tag, r.contextualLabel) &&
+            !isSpecialStandaloneBsLiabilityRow(r.tag, r.contextualLabel);
+          let { sum, count } = sumRows(bs, clStart, clIdx, yi, skipSp);
+          const tol = Math.max(3, count);
+          if (
+            Math.abs(sum - rep) > tol &&
+            tryPruneOne(bs, clStart, clIdx, yi, yr, sum - rep, tol, skipSp)
+          ) {
+            ({ sum, count } = sumRows(bs, clStart, clIdx, yi, skipSp));
+          }
+          if (count > 0) recordCheck('LiabilitiesCurrent', yr, sum - rep, tol);
+        }
+      }
+
+      if (lIdx !== -1) {
+        const repL = valAt(bs[lIdx], yi);
+        if (repL !== null) {
+          if (clIdx !== -1 && nclIdx > clIdx && nclIdx < lIdx) {
+            const cl = valAt(bs[clIdx], yi);
+            const ncl = valAt(bs[nclIdx], yi);
+            if (cl !== null && ncl !== null) {
+              recordCheck('Liabilities(CL+NCL)', yr, cl + ncl - repL, 3);
+            }
+          } else if (clIdx !== -1 && clIdx < lIdx) {
+            const cl = valAt(bs[clIdx], yi);
+            if (cl !== null) {
+              const skipSp = (r) =>
+                !isMezzanineOrTemporaryEquityRow(r.tag, r.contextualLabel) &&
+                !isSpecialStandaloneBsLiabilityRow(r.tag, r.contextualLabel);
+              let { sum: nclSum, count } = sumRows(bs, clIdx + 1, lIdx, yi, skipSp);
+              const tol = Math.max(3, count + 1);
+              if (
+                Math.abs(cl + nclSum - repL) > tol &&
+                tryPruneOne(bs, clIdx + 1, lIdx, yi, yr, cl + nclSum - repL, tol, skipSp)
+              ) {
+                ({ sum: nclSum, count } = sumRows(bs, clIdx + 1, lIdx, yi, skipSp));
+              }
+              if (count > 0) recordCheck('Liabilities', yr, cl + nclSum - repL, tol);
+            }
+          }
+        }
+      }
+
+      if (eqIdx !== -1) {
+        const eqBoundary = Math.max(lIdx, nclIdx, clIdx);
+        const eqStart = eqBoundary !== -1 ? eqBoundary + 1 : 0;
+        const repEq = valAt(bs[eqIdx], yi);
+        if (repEq !== null && eqStart < eqIdx) {
+          const onlyEq = (r) =>
+            !isMezzanineOrTemporaryEquityRow(r.tag, r.contextualLabel) &&
+            !isSpecialStandaloneBsLiabilityRow(r.tag, r.contextualLabel);
+          let { sum, count } = sumRows(bs, eqStart, eqIdx, yi, onlyEq);
+          const tol = Math.max(3, count);
+          if (
+            Math.abs(sum - repEq) > tol &&
+            tryPruneOne(bs, eqStart, eqIdx, yi, yr, sum - repEq, tol, onlyEq)
+          ) {
+            ({ sum, count } = sumRows(bs, eqStart, eqIdx, yi, onlyEq));
+          }
+          if (count > 0) recordCheck('StockholdersEquity', yr, sum - repEq, tol);
+        }
+      }
+
+      if (aIdx !== -1) {
+        const aVal = valAt(bs[aIdx], yi);
+        const lseVal = lseIdx !== -1 ? valAt(bs[lseIdx], yi) : null;
+        if (aVal !== null && lseVal !== null) {
+          recordCheck('Assets=LSE', yr, aVal - lseVal, 3);
+        }
+        const lVal =
+          lIdx !== -1
+            ? valAt(bs[lIdx], yi)
+            : clIdx !== -1 && nclIdx > clIdx
+            ? valAt(bs[clIdx], yi) !== null && valAt(bs[nclIdx], yi) !== null
+              ? valAt(bs[clIdx], yi) + valAt(bs[nclIdx], yi)
+              : null
+            : null;
+        const eqVal = eqIdx !== -1 ? valAt(bs[eqIdx], yi) : null;
+        if (aVal !== null && lVal !== null && eqVal !== null) {
+          const mezzSum = bs
+            .filter(
+              (r) =>
+                isMainUsd(r) &&
+                !r.isTotalRow &&
+                (isMezzanineOrTemporaryEquityRow(r.tag, r.contextualLabel) ||
+                  isSpecialStandaloneBsLiabilityRow(r.tag, r.contextualLabel))
+            )
+            .reduce((acc, r) => acc + (valAt(r, yi) ?? 0), 0);
+          recordCheck('A=L+Mezz+E', yr, lVal + mezzSum + eqVal - aVal, 4);
+        }
+      }
+    }
+  }
+
+  // 2. Income Statement Audit
+  const is = rawSheets?.IS || [];
+  if (is.length > 0) {
+    const revIdx = is.findIndex(
+      (r) =>
+        isMainUsd(r) &&
+        !r.isNonTotalRevenue &&
+        /^(?:Revenues|RevenueFromContractWithCustomerExcludingAssessedTax|RevenueFromContractWithCustomerIncludingAssessedTax|SalesRevenueNet|RegulatedAndUnregulatedOperatingRevenue|RegulatedOperatingRevenue)$/i.test(
+          r.tag || ''
+        )
+    );
+    const gpIdx = is.findIndex((r) => isMainUsd(r) && r.tag === 'GrossProfit');
+    const ebtIdx = is.findIndex(
+      (r) =>
+        isMainUsd(r) &&
+        [
+          'IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest',
+          'IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments',
+        ].includes(r.tag)
+    );
+    const taxIdx = is.findIndex(
+      (r, idx) =>
+        idx > ebtIdx &&
+        isMainUsd(r) &&
+        r.tag === 'IncomeTaxExpenseBenefit'
+    );
+    const netIdx =
+      is.findIndex((r) => isMainUsd(r) && r.tag === 'ProfitLoss') !== -1
+        ? is.findIndex((r) => isMainUsd(r) && r.tag === 'ProfitLoss')
+        : is.findIndex((r) => isMainUsd(r) && r.tag === 'NetIncomeLoss');
+
+    const inferSignBetween = (baseIdx, targetIdx, startAt) => {
+      let plusVotes = 0;
+      let minusVotes = 0;
+      for (let yi = Math.max(0, targetYears.length - 3); yi < targetYears.length; yi++) {
+        const b = valAt(is[baseIdx], yi);
+        const t = valAt(is[targetIdx], yi);
+        if (b === null || t === null) continue;
+        const { sum } = sumRows(is, startAt, targetIdx, yi);
+        if (Math.abs(b - sum - t) <= 3) minusVotes++;
+        else if (Math.abs(b + sum - t) <= 3) plusVotes++;
+      }
+      return plusVotes > minusVotes ? 1 : -1;
+    };
+
+    if (revIdx !== -1 && gpIdx > revIdx) {
+      const cogsSign = inferSignBetween(revIdx, gpIdx, revIdx + 1);
+      for (let yi = 0; yi < targetYears.length; yi++) {
+        const rev = valAt(is[revIdx], yi);
+        const gp = valAt(is[gpIdx], yi);
+        if (rev === null || gp === null) continue;
+        let { sum, count } = sumRows(is, revIdx + 1, gpIdx, yi);
+        const tol = Math.max(3, count + 1);
+        let diff = rev + cogsSign * sum - gp;
+        if (
+          Math.abs(diff) > tol &&
+          tryPruneOne(is, revIdx + 1, gpIdx, yi, targetYears[yi], diff, tol, () => true, cogsSign)
+        ) {
+          ({ sum, count } = sumRows(is, revIdx + 1, gpIdx, yi));
+          diff = rev + cogsSign * sum - gp;
+        }
+        totalChecks++;
+        if (Math.abs(diff) <= tol) okChecks++;
+        else warningDetails.push(`IS:GrossProfit(${targetYears[yi]}) diff=${diff} tol=${tol}`);
+      }
+    }
+
+    if (ebtIdx !== -1 && (gpIdx !== -1 || revIdx !== -1)) {
+      const opIdx = is.findIndex((r, idx) => idx < ebtIdx && isMainUsd(r) && r.tag === 'OperatingIncomeLoss');
+      const baseIdx =
+        opIdx > gpIdx
+          ? opIdx
+          : gpIdx !== -1 && gpIdx < ebtIdx
+          ? gpIdx
+          : revIdx !== -1 && revIdx < ebtIdx
+          ? revIdx
+          : -1;
+      const opExIdx = is.findIndex(
+        (r, idx) =>
+          idx > baseIdx &&
+          idx < ebtIdx &&
+          isMainUsd(r) &&
+          r.isTotalRow &&
+          (r.tag === 'CostsAndExpenses' || r.tag === 'OperatingExpenses')
+      );
+      const startAt = opExIdx !== -1 ? opExIdx : baseIdx + 1;
+      if (baseIdx !== -1 && startAt < ebtIdx) {
+        const expSign = inferSignBetween(baseIdx, ebtIdx, startAt);
+        for (let yi = 0; yi < targetYears.length; yi++) {
+          const base = valAt(is[baseIdx], yi);
+          const ebt = valAt(is[ebtIdx], yi);
+          if (base === null || ebt === null) continue;
+          const sumWithOpEx = (idxStart) => {
+            let s = 0;
+            let cnt = 0;
+            for (let i = idxStart; i < ebtIdx; i++) {
+              const r = is[i];
+              if (!isMainUsd(r)) continue;
+              if (r.isTotalRow && i !== opExIdx) continue;
+              const v = valAt(r, yi);
+              if (v !== null) {
+                s += v;
+                cnt++;
+              }
+            }
+            return { sum: s, count: cnt };
+          };
+          let { sum, count } = sumWithOpEx(startAt);
+          const tol = Math.max(3, count + 1);
+          let diff = base + expSign * sum - ebt;
+          if (
+            Math.abs(diff) > tol &&
+            tryPruneOne(is, startAt, ebtIdx, yi, targetYears[yi], diff, tol, () => true, expSign)
+          ) {
+            ({ sum, count } = sumWithOpEx(startAt));
+            diff = base + expSign * sum - ebt;
+          }
+          totalChecks++;
+          if (Math.abs(diff) <= tol) okChecks++;
+          else warningDetails.push(`IS:EBT(${targetYears[yi]}) diff=${diff} tol=${tol}`);
+        }
+      }
+    }
+
+    if (ebtIdx !== -1 && taxIdx > ebtIdx && netIdx > taxIdx) {
+      let taxSign = -1;
+      let plusTax = 0;
+      let minusTax = 0;
+      for (let yi = Math.max(0, targetYears.length - 3); yi < targetYears.length; yi++) {
+        const pt = valAt(is[ebtIdx], yi);
+        const tx = valAt(is[taxIdx], yi);
+        const nt = valAt(is[netIdx], yi);
+        if (pt === null || tx === null || nt === null) continue;
+        if (Math.abs(pt - tx - nt) <= 3) minusTax++;
+        else if (Math.abs(pt + tx - nt) <= 3) plusTax++;
+      }
+      if (plusTax > minusTax) taxSign = 1;
+      const hasDisc = is.some(
+        (r, idx) =>
+          idx > ebtIdx &&
+          idx < netIdx &&
+          isMainUsd(r) &&
+          /DiscontinuedOperation/i.test(r.tag || '')
+      );
+      if (!hasDisc) {
+        for (let yi = 0; yi < targetYears.length; yi++) {
+          const pt = valAt(is[ebtIdx], yi);
+          const tx = valAt(is[taxIdx], yi);
+          const nt = valAt(is[netIdx], yi);
+          if (pt === null || tx === null || nt === null) continue;
+          const diff = pt + taxSign * tx - nt;
+          totalChecks++;
+          if (Math.abs(diff) <= 3) okChecks++;
+          else warningDetails.push(`IS:NetIncome(${targetYears[yi]}) diff=${diff} tol=3`);
+        }
+      }
+    }
+  }
+
+  // 3. Cash Flow Statement Audit
+  const cf = rawSheets?.CF || [];
+  if (cf.length > 0) {
+    const opIdx = cf.findIndex(
+      (r) =>
+        isMainUsd(r) &&
+        r.isTotalRow &&
+        [
+          'NetCashProvidedByUsedInOperatingActivities',
+          'NetCashProvidedByUsedInOperatingActivitiesContinuingOperations',
+        ].includes(r.tag)
+    );
+    const invIdx = cf.findIndex(
+      (r, idx) =>
+        idx > opIdx &&
+        isMainUsd(r) &&
+        r.isTotalRow &&
+        [
+          'NetCashProvidedByUsedInInvestingActivities',
+          'NetCashProvidedByUsedInInvestingActivitiesContinuingOperations',
+        ].includes(r.tag)
+    );
+    const finIdx = cf.findIndex(
+      (r, idx) =>
+        idx > invIdx &&
+        isMainUsd(r) &&
+        r.isTotalRow &&
+        [
+          'NetCashProvidedByUsedInFinancingActivities',
+          'NetCashProvidedByUsedInFinancingActivitiesContinuingOperations',
+        ].includes(r.tag)
+    );
+    const fxIdx = cf.findIndex(
+      (r) =>
+        isMainUsd(r) &&
+        /EffectOfExchangeRateOnCash/i.test(r.tag || '')
+    );
+    const chgIdx = cf.findIndex(
+      (r) =>
+        isMainUsd(r) &&
+        /PeriodIncreaseDecrease/i.test(r.tag || '')
+    );
+
+    const checkCfSec = (name, startIdx, endIdx) => {
+      if (endIdx === -1 || endIdx <= startIdx) return;
+      for (let yi = 0; yi < targetYears.length; yi++) {
+        const rep = valAt(cf[endIdx], yi);
+        if (rep === null) continue;
+        let { sum, count } = sumRows(cf, startIdx, endIdx, yi);
+        const tol = Math.max(3, count);
+        if (
+          Math.abs(sum - rep) > tol &&
+          tryPruneOne(cf, startIdx, endIdx, yi, targetYears[yi], sum - rep, tol)
+        ) {
+          ({ sum, count } = sumRows(cf, startIdx, endIdx, yi));
+        }
+        if (count > 0) {
+          totalChecks++;
+          if (Math.abs(sum - rep) <= tol) okChecks++;
+          else warningDetails.push(`CF:${name}(${targetYears[yi]}) diff=${sum - rep} tol=${tol}`);
+        }
+      }
+    };
+
+    if (opIdx !== -1) checkCfSec('Operating', 0, opIdx);
+    if (invIdx !== -1 && opIdx !== -1) checkCfSec('Investing', opIdx + 1, invIdx);
+    if (finIdx !== -1 && invIdx !== -1) checkCfSec('Financing', invIdx + 1, finIdx);
+    if (opIdx !== -1 && invIdx !== -1 && finIdx !== -1 && chgIdx > finIdx) {
+      for (let yi = 0; yi < targetYears.length; yi++) {
+        const opV = valAt(cf[opIdx], yi);
+        const invV = valAt(cf[invIdx], yi);
+        const finV = valAt(cf[finIdx], yi);
+        const fxV = fxIdx !== -1 ? (valAt(cf[fxIdx], yi) ?? 0) : 0;
+        const chgV = valAt(cf[chgIdx], yi);
+        if (opV === null || invV === null || finV === null || chgV === null) continue;
+        const diff = opV + invV + finV + fxV - chgV;
+        totalChecks++;
+        if (Math.abs(diff) <= 4) okChecks++;
+        else warningDetails.push(`CF:NetCashChange(${targetYears[yi]}) diff=${diff} tol=4`);
+      }
+    }
+  }
+
+  console.info(
+    `[SEC-AUDIT] ${ticker || 'UNKNOWN'}: checks=${totalChecks}, ok=${okChecks}, fixed=${autoFixed.length}, warns=${warningDetails.length}`
+  );
+  if (autoFixed.length > 0) {
+    console.info(`[SEC-AUDIT] ${ticker || 'UNKNOWN'} auto-fixed:`, autoFixed.join(', '));
+  }
+  if (warningDetails.length > 0) {
+    console.warn(`[SEC-AUDIT] ${ticker || 'UNKNOWN'} warnings:`, warningDetails.join(' | '));
+  }
+
+  return {
+    checks: totalChecks,
+    ok: okChecks,
+    fixed: autoFixed.length,
+    warns: warningDetails.length,
+    autoFixed,
+    warningDetails,
+  };
+}
+
 export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', language = 'en' }) {
   try {
     const isEnglish = String(language || 'en').trim().toLowerCase() !== 'ko';
@@ -8543,7 +9513,7 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
     const userAgent =
       resolvedEmail && resolvedEmail.includes('@')
         ? `US-Screener (${resolvedEmail})`
-        : 'US-Screener/1.0';
+        : 'US-Screener contact@us-screener.com';
     const headers = {
       'User-Agent': userAgent,
       'Accept-Encoding': 'gzip, deflate',
@@ -8551,12 +9521,7 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
     };
 
     // 1. 티커로 CIK 번호 조회
-    const tickerUrl = makeUrl(['www', 'sec', 'gov'], 'files/company_tickers.json');
-    const tickerRes = await fetch(tickerUrl, { headers });
-    if (!tickerRes.ok) {
-      throw new Error('SEC 기업 목록 서버에 연결할 수 없습니다.');
-    }
-    const tickerData = await tickerRes.json();
+    const tickerData = await fetchSecCompanyTickers(headers);
     const query = String(ticker).trim().toUpperCase();
     const queryVariants = new Set([
       query,
@@ -8583,8 +9548,8 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
     let subData = null;
     try {
       const subUrl = makeUrl(['data', 'sec', 'gov'], `submissions/CIK${cik}.json`);
-      const subRes = await fetch(subUrl, { headers });
-      if (subRes.ok) {
+      const subRes = await fetchWithSecRetry(subUrl, { headers }, 4);
+      if (subRes && subRes.ok) {
         subData = await subRes.json();
       }
     } catch {}
@@ -8648,9 +9613,9 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
 
     // 2. CompanyFacts JSON 로드 후 10년 치 10-K R*.htm 전체 병합 (수치 로직 100% 동일)
     const factsUrl = makeUrl(['data', 'sec', 'gov'], `api/xbrl/companyfacts/CIK${cik}.json`);
-    const factsRes = await fetch(factsUrl, { headers });
-    if (!factsRes.ok) {
-      throw new Error(`SEC 재무 데이터 조회 실패 (상태 코드: ${factsRes.status})`);
+    const factsRes = await fetchWithSecRetry(factsUrl, { headers }, 4);
+    if (!factsRes || !factsRes.ok) {
+      throw new Error(`SEC 재무 데이터 조회 실패 (상태 코드: ${factsRes?.status || '네트워크 오류'})`);
     }
 
     const factsData = await factsRes.json();
@@ -8671,8 +9636,17 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
     // 4. 다중 10-K R*.htm 직접 추출 수치를 기본으로 하고, 연도별 오차 검증을 거쳐 CompanyFacts 보완 (수치 로직 100% 동일)
     const buildFinalSeriesForSheet = (stmtType) => {
       const rRows = actualStructure?.[stmtType] || [];
+      const coveredRYears = actualStructure?.coveredRYearsByStmt?.[stmtType] || new Set();
       const resultRows = [];
       updateReconciledYearLocks(rRows, stmtType);
+      const BS_FOOTNOTE_DISAGGREGATED_RECEIVABLE_TAGS = new Set([
+        'UnbilledContractsReceivable',
+        'ContractWithCustomerAssetNetCurrent',
+        'ContractWithCustomerAssetNet',
+        'AccountsReceivableGrossCurrent',
+        'AccountsReceivableBilledForLongTermContractsOrPrograms',
+        'ReceivablesLongTermContractsOrPrograms',
+      ]);
 
       const hasMultiSegSheet = rRows.some((r) => r.dimAxis === 'ProductOrServiceAxis');
       const sheetOwnedMainUsdTags = new Set(
@@ -8865,6 +9839,7 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
           .map((k) => Number(k))
           .filter((n) => Number.isFinite(n));
         const maxRYearForRow = rRowNumericYears.length > 0 ? Math.max(...rRowNumericYears) : null;
+        const minRYearForRow = rRowNumericYears.length > 0 ? Math.min(...rRowNumericYears) : null;
 
         const mergedYearMap = { ...(rRow.rValuesByYear || {}) };
         const backfilledYears = new Set();
@@ -8879,6 +9854,21 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
 
         for (const y of targetYears) {
           if (mergedYearMap[y] !== undefined) continue;
+
+          // 해당 회계연도 10-K R*.htm 본문 자체를 정상 파싱한 경우, 본문에 없는 비합계 USD 행에 CompanyFacts(주석 등) 백필 원천 차단
+          if (coveredRYears.has(y) && !rRow.isTotalRow && rRow.rowType === 'USD') {
+            continue;
+          }
+
+          if (
+            stmtType === 'BS' &&
+            !coveredRYears.has(y) &&
+            BS_FOOTNOTE_DISAGGREGATED_RECEIVABLE_TAGS.has(rRow.tag) &&
+            minRYearForRow !== null &&
+            y < minRYearForRow
+          ) {
+            continue;
+          }
 
           if (
             stmtType === 'IS' &&
@@ -9401,6 +10391,18 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
             ) {
               continue;
             }
+            if (!rRow.backfilledYears?.has(String(y)) && !isDisconnectedOlderCfYear) {
+              const ownerForProtect = findOwningSubtotalRow(
+                enrichedRows,
+                idx,
+                true,
+                rRow.dimMember || '',
+                stmtType
+              );
+              if (ownerForProtect?.lockedYears?.has(String(y))) {
+                continue;
+              }
+            }
             const val = rRow.rValuesByYear[y];
             if (val === undefined || val === null) continue;
             const onlyOpCheck =
@@ -9827,6 +10829,18 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
             ) {
               continue;
             }
+            if (!rRow.backfilledYears?.has(String(y)) && !isDisconnectedOlderCfYear) {
+              const ownerForProtectCf = findOwningSubtotalRow(
+                enrichedRows,
+                idx,
+                true,
+                rRow.dimMember || '',
+                'CF'
+              );
+              if (ownerForProtectCf?.lockedYears?.has(String(y))) {
+                continue;
+              }
+            }
             const val = rRow.rValuesByYear[y];
             if (val === undefined || val === null) continue;
             if (
@@ -10179,6 +11193,8 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
           isNonTotalMarketableSecurities: Boolean(rRow.isNonTotalMarketableSecurities),
           isEps: rRow.rowType === 'EPS',
           stdRule: rRow.stdRule,
+          isRecentAnchor: Boolean(rRow.isRecentAnchor),
+          backfilledYears: rRow.backfilledYears,
           values: finalValues,
         });
       }
@@ -10191,6 +11207,8 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
       BS: buildFinalSeriesForSheet('BS'),
       CF: buildFinalSeriesForSheet('CF'),
     };
+
+    auditAndGuardStatements(rawSheets, targetYears, query);
 
     // =========================================================================================
     // 5. ★ 수치 확정 이후 계정명 결정 단계 (en: 영문 원문 규칙 정렬 / ko: K-IFRS 한글 번역)
@@ -10556,7 +11574,12 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
           item.tag,
           key
         );
-        if (item.exactKor && !/[a-zA-Z]{3,}/.test(item.exactKor)) {
+        const hasUntranslatedEng =
+          typeof item.exactKor === 'string' &&
+          (item.exactKor.match(/[a-zA-Z]{3,}/g) || []).some(
+            (w) => !/^(?:SECT|SERP|Class|CAPEX|IPO|IB|CP|ESG|IT|EV)$/i.test(w)
+          );
+        if (item.exactKor && !hasUntranslatedEng) {
           item.korName = item.exactKor;
         } else if (specialKor) {
           item.korName = specialKor;
