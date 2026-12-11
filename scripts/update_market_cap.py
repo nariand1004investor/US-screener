@@ -18,6 +18,7 @@ import urllib.request
 import zlib
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 try:
     import requests  # type: ignore[import-untyped]
@@ -31,6 +32,8 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 DATA_PATH = Path("public/data/revenue_screener.json")
+PRICE_HISTORY_PATH = Path("public/data/price_history.json")
+PRICE_HISTORY_MAX_MONTHS = 120
 NASDAQ_SCREENER_URL = (
     "https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=10000&download=true"
 )
@@ -225,7 +228,183 @@ def atomic_write_compact_json(path: Path, payload: dict[str, Any]) -> None:
     tmp_path = path.with_name(f"{path.name}.tmp")
     with tmp_path.open("w", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
-    os.replace(tmp_path, path)
+    for attempt in range(4):
+        try:
+            os.replace(tmp_path, path)
+            return
+        except PermissionError:
+            if attempt >= 3:
+                raise
+            time.sleep(0.5 * (attempt + 1))
+
+
+def round_price_point(price: float) -> float:
+    """Round price to 2 decimals (>= $1) or 4 decimals (< $1)."""
+    return round(price, 4) if price < 1.0 else round(price, 2)
+
+
+def ym_to_index(ym: str) -> int:
+    """Convert YYYY-MM string to sequential integer month index."""
+    year_str, month_str = ym.split("-", 1)
+    return int(year_str) * 12 + (int(month_str) - 1)
+
+
+def index_to_ym(idx: int) -> str:
+    """Convert sequential integer month index back to YYYY-MM string."""
+    year, month_zero = divmod(idx, 12)
+    return f"{year:04d}-{month_zero + 1:02d}"
+
+
+def get_us_market_ym(now_utc: datetime.datetime | None = None) -> str:
+    """Return current YYYY-MM in US Eastern Time (America/New_York)."""
+    utc_dt = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    if utc_dt.tzinfo is None:
+        utc_dt = utc_dt.replace(tzinfo=datetime.timezone.utc)
+    try:
+        ny_tz = ZoneInfo("America/New_York")
+        ny_dt = utc_dt.astimezone(ny_tz)
+    except Exception:  # noqa: BLE001
+        ny_dt = utc_dt.astimezone(datetime.timezone(datetime.timedelta(hours=-5)))
+    return f"{ny_dt.year:04d}-{ny_dt.month:02d}"
+
+
+def update_price_series_incremental(
+    start_ym: str,
+    values: list[Any],
+    current_ym: str,
+    latest_price: float,
+    max_months: int = PRICE_HISTORY_MAX_MONTHS,
+) -> tuple[str, list[float | None], bool]:
+    """Overwrite current month's close or append next month(s), preserving 120-month cap."""
+    rounded = round_price_point(latest_price)
+    cleaned: list[float | None] = [
+        round_price_point(float(v))
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+        else None
+        for v in values
+    ]
+    if not cleaned:
+        return current_ym, [rounded], True
+
+    start_idx = ym_to_index(start_ym)
+    last_idx = start_idx + len(cleaned) - 1
+    cur_idx = ym_to_index(current_ym)
+
+    if cur_idx < last_idx:
+        return start_ym, cleaned, False
+
+    if cur_idx == last_idx:
+        prev = cleaned[-1]
+        cleaned[-1] = rounded
+        changed = prev != rounded
+    else:
+        gap = cur_idx - last_idx - 1
+        if gap > 0:
+            cleaned.extend([None] * gap)
+        cleaned.append(rounded)
+        changed = True
+
+    if len(cleaned) > max_months:
+        trim = len(cleaned) - max_months
+        cleaned = cleaned[trim:]
+        start_idx += trim
+        changed = True
+
+    while cleaned and cleaned[0] is None:
+        cleaned.pop(0)
+        start_idx += 1
+        changed = True
+
+    return index_to_ym(start_idx), cleaned, changed
+
+
+def update_price_history_file(
+    price_history_path: Path,
+    stocks: list[dict[str, Any]],
+    now_utc: datetime.datetime | None = None,
+) -> tuple[bool, dict[str, int]]:
+    """Incrementally update public/data/price_history.json if present on disk."""
+    if not price_history_path.exists():
+        print(
+            f"[INFO] {price_history_path} not found; skipping incremental price history update.",
+            flush=True,
+        )
+        return False, {}
+
+    try:
+        raw_doc = json.loads(price_history_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(
+            f"[WARN] Could not parse {price_history_path}; skipping incremental price update ({exc}).",
+            file=sys.stderr,
+            flush=True,
+        )
+        return False, {}
+
+    existing_data = raw_doc.get("data") if isinstance(raw_doc, dict) else None
+    if not isinstance(existing_data, dict):
+        print(
+            f"[WARN] {price_history_path} missing 'data' map; skipping incremental price update.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return False, {}
+
+    current_ym = get_us_market_ym(now_utc)
+    updated_data: dict[str, list[Any]] = dict(existing_data)
+    stats = {"updated": 0, "appended": 0, "added": 0}
+
+    for stock in stocks:
+        ticker = str(stock.get("ticker", "")).strip().upper()
+        price = stock.get("price")
+        if (
+            not ticker
+            or isinstance(price, bool)
+            or not isinstance(price, (int, float))
+            or price <= 0
+        ):
+            continue
+
+        existing_entry = updated_data.get(ticker)
+        if (
+            isinstance(existing_entry, list)
+            and len(existing_entry) == 2
+            and isinstance(existing_entry[0], str)
+            and isinstance(existing_entry[1], list)
+            and len(existing_entry[1]) > 0
+        ):
+            prev_len = len(existing_entry[1])
+            prev_start = existing_entry[0]
+            new_start, new_vals, changed = update_price_series_incremental(
+                prev_start, existing_entry[1], current_ym, float(price)
+            )
+            if changed:
+                updated_data[ticker] = [new_start, new_vals]
+                if len(new_vals) > prev_len or (
+                    len(new_vals) == prev_len and new_start != prev_start
+                ):
+                    stats["appended"] += 1
+                else:
+                    stats["updated"] += 1
+        else:
+            updated_data[ticker] = [current_ym, [round_price_point(float(price))]]
+            stats["added"] += 1
+
+    utc_dt = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    if utc_dt.tzinfo is None:
+        utc_dt = utc_dt.replace(tzinfo=datetime.timezone.utc)
+    out_payload = {
+        "updatedAt": utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "data": updated_data,
+    }
+    atomic_write_compact_json(price_history_path, out_payload)
+    print(
+        f"[5/5] Updated {price_history_path} ({current_ym}) | Total: {len(updated_data):,} | "
+        f"same-month updated: {stats['updated']:,} | new-month appended: {stats['appended']:,} | "
+        f"new tickers added: {stats['added']:,}",
+        flush=True,
+    )
+    return True, stats
 
 
 def main() -> int:
@@ -411,6 +590,8 @@ def main() -> int:
             f"#{s['rank']:2d} {s['ticker']:6s} | MCap=${cap_b:,.1f}B | Price={px_str:8s} "
             f"| PER={per_str:7s} | DivYield={dy_str}"
         )
+
+    update_price_history_file(PRICE_HISTORY_PATH, updated_stocks)
 
     return 0
 

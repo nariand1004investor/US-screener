@@ -36,6 +36,13 @@ export interface StockItem {
   dividendsHistory?: MetricPoint[];
 }
 
+export type PriceHistoryTuple = [string, (number | null)[]];
+
+export interface PriceHistoryPayload {
+  updatedAt: string;
+  data: Record<string, PriceHistoryTuple>;
+}
+
 export interface ScreenerData {
   updatedAt: string;
   fxUpdatedAt?: string | null;

@@ -34,12 +34,16 @@ jobs:
 
       - name: Commit and push updated screener JSON
         run: |
-          if git diff --quiet -- public/data/revenue_screener.json; then
-            echo "No changes detected in public/data/revenue_screener.json."
+          TARGET_FILES=("public/data/revenue_screener.json")
+          if [ -f "public/data/price_history.json" ]; then
+            TARGET_FILES+=("public/data/price_history.json")
+          fi
+          if [ -z "$(git status --porcelain -- "${TARGET_FILES[@]}")" ]; then
+            echo "No changes detected in ${TARGET_FILES[*]}."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/data/revenue_screener.json
+          git add "${TARGET_FILES[@]}"
           git commit -m "chore: daily market cap & price update"
           git push origin HEAD:main

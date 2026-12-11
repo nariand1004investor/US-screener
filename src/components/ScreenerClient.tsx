@@ -36,10 +36,9 @@ import ColumnFilterPopover, {
 import CompanyHoverCell from "@/components/CompanyHoverCell";
 import DividendHoverCell from "@/components/DividendHoverCell";
 import MetricHoverCell, { type MetricKey } from "@/components/MetricHoverCell";
+import PriceHoverCell from "@/components/PriceHoverCell";
 import TickerNotePopover from "@/components/TickerNotePopover";
 import {
-  formatMarketCap,
-  formatPrice,
   formatUpdatedAt,
 } from "@/lib/format";
 import {
@@ -64,6 +63,8 @@ import {
 } from "@/lib/notes";
 import type {
   CompanyDescriptionsMap,
+  PriceHistoryPayload,
+  PriceHistoryTuple,
   ScreenerData,
   StockItem,
 } from "@/types/screener";
@@ -364,6 +365,12 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
   const [pageInput, setPageInput] = useState("1");
   const [activeHoverKey, setActiveHoverKey] = useState<string | null>(null);
   const [descriptions, setDescriptions] = useState<CompanyDescriptionsMap>({});
+  const [priceHistoryMap, setPriceHistoryMap] = useState<
+    Record<string, PriceHistoryTuple>
+  >({});
+  const [priceHistoryStatus, setPriceHistoryStatus] = useState<
+    "loading" | "loaded" | "error"
+  >("loading");
   const [downloadingTickers, setDownloadingTickers] = useState<Set<string>>(
     () => new Set()
   );
@@ -492,6 +499,25 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
       })
       .catch(() => {
         // Optional description data; keep table functional on missing/failed fetch.
+      });
+    fetch("/data/price_history.json")
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json() as Promise<PriceHistoryPayload>;
+      })
+      .then((json) => {
+        if (cancelled) return;
+        if (json && typeof json === "object" && json.data && typeof json.data === "object") {
+          setPriceHistoryMap(json.data);
+          setPriceHistoryStatus("loaded");
+        } else {
+          setPriceHistoryStatus("error");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPriceHistoryStatus("error");
+        }
       });
     return () => {
       cancelled = true;
@@ -2110,13 +2136,22 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                           </button>
                         </div>
                       </td>
-                      <td className="px-1.5 py-1.5 text-right tabular-nums whitespace-nowrap">
-                        <div className="font-medium leading-tight text-slate-800">
-                          {formatMarketCap(stock.marketCap)}
-                        </div>
-                        <div className="mt-0.5 text-[11px] leading-tight text-slate-400">
-                          {formatPrice(stock.price)}
-                        </div>
+                      <td className="px-1.5 py-1 text-right tabular-nums whitespace-nowrap">
+                        <PriceHoverCell
+                          ticker={stock.ticker}
+                          company={stock.company}
+                          marketCap={stock.marketCap}
+                          price={stock.price}
+                          historyTuple={priceHistoryMap[stock.ticker]}
+                          historyStatus={priceHistoryStatus}
+                          isOpen={activeHoverKey === `${stock.ticker}:price`}
+                          onOpenChange={(open) =>
+                            handleHoverOpenChange(
+                              `${stock.ticker}:price`,
+                              open
+                            )
+                          }
+                        />
                       </td>
                       <td
                         className={`px-1.5 py-2 text-right tabular-nums whitespace-nowrap ${
