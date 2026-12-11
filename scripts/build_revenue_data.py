@@ -683,12 +683,102 @@ def extract_annual_dividends(
     return chosen_currency, positive_history[-1]["value"], positive_history
 
 
+def circular_month_distance(m1: int, m2: int) -> int:
+    """Return shortest distance in months (0..6) on the 12-month calendar cycle."""
+    diff = abs(m1 - m2)
+    return min(diff, 12 - diff)
+
+
+def infer_annual_fye_context(
+    facts_root: dict[str, Any],
+    preferred_currency: str | None,
+) -> tuple[dict[str, str], int | None]:
+    """Infer per-year annual period-end dates and canonical FYE month from 10-K/20-F duration facts."""
+    duration_tags = [*REVENUE_TAG_PRIORITY, *NET_INCOME_TAG_PRIORITY]
+    candidates, years_by_currency = collect_duration_candidates(
+        facts_root, duration_tags, positive_only=False
+    )
+    if not years_by_currency:
+        return {}, None
+
+    chosen_currency = choose_currency(years_by_currency, preferred_currency=preferred_currency)
+    annual_end_by_year: dict[str, str] = {}
+    for year in sorted(years_by_currency[chosen_currency]):
+        for tag_key in duration_tags:
+            entry = candidates.get(tag_key, {}).get(chosen_currency, {}).get(year)
+            if entry is not None:
+                annual_end_by_year[year] = entry[0][1]
+                break
+
+    month_years: dict[int, set[str]] = {}
+    for year, end_str in annual_end_by_year.items():
+        end_date = parse_date(end_str)
+        if end_date is None:
+            continue
+        shifted_month = (end_date - datetime.timedelta(days=15)).month
+        month_years.setdefault(shifted_month, set()).add(year)
+
+    canonical_fye_month: int | None = None
+    if month_years:
+        canonical_fye_month = max(
+            month_years.keys(),
+            key=lambda m: (len(month_years[m]), max(month_years[m]), m),
+        )
+
+    return annual_end_by_year, canonical_fye_month
+
+
+def _score_instant_end_for_year(
+    end_str: str,
+    end_key: tuple[str, int, str],
+    fiscal_year: str,
+    annual_end_by_year: dict[str, str] | None,
+    eff_fye_month: int | None,
+) -> tuple[int, int, int, int, str, str, int, str]:
+    """Score an instant balance-sheet date so canonical FYE dates beat quarterly footnote restatements."""
+    end_date = datetime.date.fromisoformat(end_str)
+    shifted_month = (end_date - datetime.timedelta(days=15)).month
+    expected_end = (annual_end_by_year or {}).get(fiscal_year)
+    expected_date = parse_date(expected_end) if expected_end else None
+
+    exact_annual_match = 1 if (expected_end is not None and end_str == expected_end) else 0
+    near_annual_match = (
+        1 if (expected_date is not None and abs((end_date - expected_date).days) <= 7) else 0
+    )
+
+    ref_month = (
+        (expected_date - datetime.timedelta(days=15)).month
+        if expected_date is not None
+        else eff_fye_month
+    )
+    dist = circular_month_distance(shifted_month, ref_month) if ref_month is not None else 0
+    fye_month_match = 1 if (ref_month is not None and dist <= 1) else 0
+    fye_month_closeness = -dist if ref_month is not None else 0
+
+    filed, has_frame, accn = end_key
+    return (
+        exact_annual_match,
+        near_annual_match,
+        fye_month_match,
+        fye_month_closeness,
+        end_str,
+        filed,
+        has_frame,
+        accn,
+    )
+
+
 def collect_instant_candidates(
     facts_root: dict[str, Any],
     tag_list: list[tuple[str, str]],
+    annual_end_by_year: dict[str, str] | None = None,
+    canonical_fye_month: int | None = None,
 ) -> tuple[
     dict[tuple[str, str], dict[str, dict[str, tuple[tuple[str, int, str], int]]]],
-    dict[tuple[str, str], dict[str, dict[str, tuple[tuple[str, str, int, str], str, int]]]],
+    dict[
+        tuple[str, str],
+        dict[str, dict[str, tuple[tuple[int, int, int, int, str, str, int, str], str, int]]],
+    ],
     dict[str, set[str]],
 ]:
     """Scan instant period-end balance sheet facts from 10-K/20-F/40-F filings."""
@@ -698,7 +788,7 @@ def collect_instant_candidates(
     ] = {}
     by_year: dict[
         tuple[str, str],
-        dict[str, dict[str, tuple[tuple[str, str, int, str], str, int]]],
+        dict[str, dict[str, tuple[tuple[int, int, int, int, str, str, int, str], str, int]]],
     ] = {}
     years_by_currency: dict[str, set[str]] = {}
 
@@ -735,7 +825,6 @@ def collect_instant_candidates(
                 if isinstance(val, bool) or not isinstance(val, (int, float)):
                     continue
 
-                fiscal_year = str((end_date - datetime.timedelta(days=15)).year)
                 end_str = end_date.isoformat()
                 filed = str(entry.get("filed") or "")
                 has_frame = 1 if entry.get("frame") else 0
@@ -748,13 +837,40 @@ def collect_instant_candidates(
                 if prev_end is None or end_key > prev_end[0]:
                     end_map[end_str] = (end_key, rounded_val)
 
-                year_key = (end_str, filed, has_frame, accn)
-                year_map = by_year.setdefault(tag_key, {}).setdefault(currency, {})
+    eff_fye_month = canonical_fye_month
+    if eff_fye_month is None:
+        bs_month_years: dict[int, set[str]] = {}
+        for primary_tag in (*ASSETS_TAG_PRIORITY, *LIABILITIES_DIRECT_TAGS):
+            for cur_map in by_end.get(primary_tag, {}).values():
+                for end_str in cur_map:
+                    end_date = datetime.date.fromisoformat(end_str)
+                    fiscal_year = str((end_date - datetime.timedelta(days=15)).year)
+                    shifted_month = (end_date - datetime.timedelta(days=15)).month
+                    bs_month_years.setdefault(shifted_month, set()).add(fiscal_year)
+        if bs_month_years:
+            eff_fye_month = max(
+                bs_month_years.keys(),
+                key=lambda m: (len(bs_month_years[m]), max(bs_month_years[m]), m),
+            )
+
+    for tag_key, cur_dict in by_end.items():
+        for currency, end_map in cur_dict.items():
+            year_map = by_year.setdefault(tag_key, {}).setdefault(currency, {})
+            cur_years = years_by_currency.setdefault(currency, set())
+            for end_str, (end_key, rounded_val) in end_map.items():
+                end_date = datetime.date.fromisoformat(end_str)
+                fiscal_year = str((end_date - datetime.timedelta(days=15)).year)
+                year_key = _score_instant_end_for_year(
+                    end_str,
+                    end_key,
+                    fiscal_year,
+                    annual_end_by_year,
+                    eff_fye_month,
+                )
                 prev_year = year_map.get(fiscal_year)
                 if prev_year is None or year_key > prev_year[0]:
                     year_map[fiscal_year] = (year_key, end_str, rounded_val)
-
-                years_by_currency.setdefault(currency, set()).add(fiscal_year)
+                cur_years.add(fiscal_year)
 
     return by_end, by_year, years_by_currency
 
@@ -803,7 +919,15 @@ def extract_balance_sheet_metrics(
     list[dict[str, Any]],
 ]:
     """Extract up to 10 years of period-end Total Assets and Total Liabilities."""
-    by_end, by_year, _ = collect_instant_candidates(facts_root, BALANCE_SHEET_SCAN_TAGS)
+    annual_end_by_year, canonical_fye_month = infer_annual_fye_context(
+        facts_root, preferred_currency
+    )
+    by_end, by_year, _ = collect_instant_candidates(
+        facts_root,
+        BALANCE_SHEET_SCAN_TAGS,
+        annual_end_by_year=annual_end_by_year,
+        canonical_fye_month=canonical_fye_month,
+    )
 
     # Determine currency from Assets or Direct Liabilities first, matching preferred_currency.
     primary_years_by_cur: dict[str, set[str]] = {}
@@ -881,7 +1005,17 @@ def extract_balance_sheet_metrics(
                         end_s for end_s in cur_ends if end_s in noncur_ends
                     ]
                     if common_ends:
-                        best_end = max(common_ends)
+                        cur_end_map = by_end.get(cur_tag, {}).get(chosen_currency, {})
+                        best_end = max(
+                            common_ends,
+                            key=lambda es: _score_instant_end_for_year(
+                                es,
+                                cur_end_map.get(es, (("", 0, ""), 0))[0],
+                                year,
+                                annual_end_by_year,
+                                canonical_fye_month,
+                            ),
+                        )
                         total_pair = cur_ends[best_end] + noncur_ends[best_end][1]
                         if total_pair >= 0:
                             liab_val = total_pair
