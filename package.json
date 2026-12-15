@@ -7,7 +7,10 @@
     "build": "next build --webpack",
     "start": "next start",
     "lint": "next lint",
-    "update:market": "python scripts/update_market_cap.py"
+    "update:market": "python scripts/update_market_cap.py",
+    "audit:top": "node scripts/batch_audit.mjs --mode top --limit 100",
+    "audit:diverse": "node scripts/batch_audit.mjs --mode diverse --limit 100",
+    "audit:retry": "node scripts/batch_audit.mjs --mode retry"
   },
   "dependencies": {
     "@radix-ui/react-hover-card": "^1.2.1",

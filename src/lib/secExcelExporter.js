@@ -673,6 +673,10 @@ function stripDynamicParentheticals(label) {
   return String(label || '')
     .replace(/\[.*?\]/g, '')
     .replace(
+      /\(\s*(?:net of|less)\s+(?:accumulated depreciation|accumulated amortization|allowance|unearned|deferred|current portion)[^()]*\)?/gi,
+      ', net'
+    )
+    .replace(
       /,?\s*net of (?:accumulated depreciation|accumulated amortization|allowance|unearned|deferred|current portion)[\s\S]*$/i,
       ', net'
     )
@@ -680,6 +684,7 @@ function stripDynamicParentheticals(label) {
       /,?\s*less (?:accumulated depreciation|accumulated amortization|allowance|current portion)[\s\S]*$/i,
       ', net'
     )
+    .replace(/\(\s*,\s*net\b/gi, ', net')
     .replace(/\((?:exclusive of|excluding)[^()]*?\)/gi, '')
     .replace(
       /\((?:[^()]*?(?:\$|shares|par value|fair value|amortized cost|includes|note \d|vie|accumulated|allowance|\d{3,})[^()]*?)\)/gi,
@@ -1449,13 +1454,15 @@ function classifyCashFlowRowPolarity(tag = '', contextualLabel = '', korName = '
 function isMezzanineOrTemporaryEquityRow(tag = '', label = '') {
   if (
     tag === 'LiabilitiesAndStockholdersEquity' ||
-    /^total\s+liabilities\b/i.test(String(label || '').trim())
+    /^total\s+liabilities\b/i.test(String(label || '').trim()) ||
+    /Nonredeemable/i.test(String(tag || '')) ||
+    /\bnon[-\s]?redeemable\b/i.test(String(label || ''))
   ) {
     return false;
   }
   return (
     /RedeemableNoncontrollingInterest|TemporaryEquity/i.test(String(tag || '')) ||
-    /redeemable\s+noncontrolling|temporary\s+equity|상환가능비지배지분|상환가능지분|메자닌/i.test(
+    /redeemable\s+non-?controlling|temporary\s+equity|상환가능비지배지분|상환가능지분|메자닌/i.test(
       String(label || '')
     )
   );
@@ -2591,8 +2598,8 @@ async function extract10KsFromSubmissionsData(subData, headers, maxCount = 12) {
     if (!fileName) continue;
     try {
       const archUrl = makeUrl(['data', 'sec', 'gov'], `submissions/${fileName}`);
-      const archRes = await fetch(archUrl, { headers });
-      if (archRes.ok) {
+      const archRes = await fetchWithSecRetry(archUrl, { headers }, 3);
+      if (archRes && archRes.ok) {
         const archData = await archRes.json();
         collectFromObj(archData);
       }
@@ -2602,6 +2609,8 @@ async function extract10KsFromSubmissionsData(subData, headers, maxCount = 12) {
   return Array.from(accMap.values()).sort((a, b) => (b.filed || '').localeCompare(a.filed || ''));
 }
 
+const predecessorCikCache = new Map();
+
 async function findVerifiedPredecessor10KCik({
   targetCik,
   targetEntityName = '',
@@ -2610,6 +2619,10 @@ async function findVerifiedPredecessor10KCik({
   headers,
   requiredMaxReportYear = null,
 }) {
+  const predCacheKey = `${targetCik}_${requiredMaxReportYear ?? 'any'}`;
+  if (predecessorCikCache.has(predCacheKey)) {
+    return predecessorCikCache.get(predCacheKey);
+  }
   try {
     const rawName = targetSubData?.name || targetEntityName || '';
     const targetCore = normalizeCorpCoreName(rawName);
@@ -2643,6 +2656,15 @@ async function findVerifiedPredecessor10KCik({
         `LATEST/search-index?q=${encodeURIComponent(`"${searchPhrase}"`)}&forms=10-K&dateRange=custom&startdt=${startDt}&enddt=${endDt}`
       ),
     ];
+    const cleanTickerPhrase = String(targetTicker || '').trim().toUpperCase();
+    if (cleanTickerPhrase) {
+      queryUrls.push(
+        makeUrl(
+          ['efts', 'sec', 'gov'],
+          `LATEST/search-index?q=${encodeURIComponent(`"${cleanTickerPhrase}"`)}&forms=10-K&dateRange=custom&startdt=${startDt}&enddt=${endDt}`
+        )
+      );
+    }
 
     const testedCiks = new Set([targetCik]);
     const targetSic = targetSubData?.sic ? String(targetSubData.sic).trim() : '';
@@ -2650,8 +2672,8 @@ async function findVerifiedPredecessor10KCik({
     for (const qUrl of queryUrls) {
       let eftsData = null;
       try {
-        const res = await fetch(qUrl, { headers });
-        if (!res.ok) continue;
+        const res = await fetchWithSecRetry(qUrl, { headers }, 3);
+        if (!res || !res.ok) continue;
         eftsData = await res.json();
       } catch {
         continue;
@@ -2678,8 +2700,8 @@ async function findVerifiedPredecessor10KCik({
         testedCiks.add(candCik);
         try {
           const subUrl = makeUrl(['data', 'sec', 'gov'], `submissions/CIK${candCik}.json`);
-          const subRes = await fetch(subUrl, { headers });
-          if (!subRes.ok) continue;
+          const subRes = await fetchWithSecRetry(subUrl, { headers }, 3);
+          if (!subRes || !subRes.ok) continue;
           const candSub = await subRes.json();
 
           // 1) SIC 코드 일치 확인 (양측 존재 시)
@@ -2714,7 +2736,10 @@ async function findVerifiedPredecessor10KCik({
             continue;
           }
 
-          return { cik: candCik, subData: candSub, filings10K };
+          const foundPred = { cik: candCik, subData: candSub, filings10K };
+          if (predecessorCikCache.size > 200) predecessorCikCache.clear();
+          predecessorCikCache.set(predCacheKey, foundPred);
+          return foundPred;
         } catch {
           continue;
         }
@@ -2770,8 +2795,8 @@ async function discoverAll10KFilings(cik, factsObj, headers, preloadedSubData = 
     let subData = preloadedSubData;
     if (!subData) {
       const subUrl = makeUrl(['data', 'sec', 'gov'], `submissions/CIK${cik}.json`);
-      const subRes = await fetch(subUrl, { headers });
-      if (subRes.ok) subData = await subRes.json();
+      const subRes = await fetchWithSecRetry(subUrl, { headers }, 3);
+      if (subRes && subRes.ok) subData = await subRes.json();
     }
     if (subData) {
       const sub10Ks = await extract10KsFromSubmissionsData(subData, headers, 11);
@@ -2798,32 +2823,66 @@ async function discoverAll10KFilings(cik, factsObj, headers, preloadedSubData = 
   return uniqueByYear;
 }
 
-// 15. 단일 10-K 공시의 R*.htm 추출 (MSA Safety 버전과 100% 동일하게 고정!)
+// 15. 단일 10-K 공시의 R*.htm 추출 (요청 시작 간격 제어 + 제한적 병렬 풀)
 let secRateQueueTail = Promise.resolve();
 let lastSecRequestAt = 0;
-const SEC_MIN_INTERVAL_MS = 125; // <= 8 req/sec (SEC Akamai limit is 10 req/sec)
+const SEC_MIN_INTERVAL_MS = 135; // <= 7.4 req/sec start rate (SEC Akamai limit is 10 req/sec)
+const MAX_SEC_CONCURRENCY = 5;
+let activeSecRequests = 0;
+const secConcurrencyWaiters = [];
 
-function enqueueSecPacedRequest(fn) {
-  const run = secRateQueueTail.then(async () => {
+function acquireSecConcurrency() {
+  if (activeSecRequests < MAX_SEC_CONCURRENCY) {
+    activeSecRequests++;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    secConcurrencyWaiters.push(resolve);
+  });
+}
+
+function releaseSecConcurrency() {
+  const next = secConcurrencyWaiters.shift();
+  if (next) {
+    next();
+  } else {
+    activeSecRequests = Math.max(0, activeSecRequests - 1);
+  }
+}
+
+function acquireSecRateSlot() {
+  const slotPromise = secRateQueueTail.then(async () => {
     const now = Date.now();
     const waitMs = lastSecRequestAt + SEC_MIN_INTERVAL_MS - now;
     if (waitMs > 0) {
       await delay(waitMs);
     }
     lastSecRequestAt = Date.now();
-    return fn();
   });
-  secRateQueueTail = run.catch(() => {});
-  return run;
+  secRateQueueTail = slotPromise.catch(() => {});
+  return slotPromise;
+}
+
+async function runWithSecConcurrency(fn) {
+  await acquireSecConcurrency();
+  try {
+    await acquireSecRateSlot();
+    return await fn();
+  } finally {
+    releaseSecConcurrency();
+  }
 }
 
 async function fetchWithSecRetry(url, fetchOpts, maxAttempts = 5) {
   const isWwwSec = String(url || '').includes('www.sec.gov');
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
+      const opts = fetchOpts?.signal
+        ? fetchOpts
+        : { ...(fetchOpts || {}), signal: AbortSignal.timeout(20000) };
       const res = await (isWwwSec
-        ? enqueueSecPacedRequest(() => fetch(url, fetchOpts))
-        : fetch(url, fetchOpts));
+        ? runWithSecConcurrency(() => fetch(url, opts))
+        : fetch(url, opts));
       if (res.status !== 429 && res.status < 500) return res;
       if (attempt === maxAttempts) return res;
       const retryAfterSec = Number(res.headers?.get?.('retry-after'));
@@ -2834,7 +2893,7 @@ async function fetchWithSecRetry(url, fetchOpts, maxAttempts = 5) {
     } catch (err) {
       if (attempt === maxAttempts) throw err;
     }
-    await delay(1000 * attempt);
+    await delay(800 * attempt);
   }
   return null;
 }
@@ -3124,33 +3183,102 @@ async function fetchSingle10KRStatements(cikUnpadded, accessionNumber, factsObj,
         }
       }
 
-      if (stmtType === 'BS' && colEntries.length >= 3) {
-        const monthsByYr = new Map();
-        for (const e of colEntries) {
-          if (e.month === null) continue;
-          if (!monthsByYr.has(e.yr)) monthsByYr.set(e.yr, new Set());
-          monthsByYr.get(e.yr).add(e.month);
-        }
-        const hasMultiQuarterYr = [...monthsByYr.values()].some((s) => s.size >= 3);
-        const hasDupYrDiffMonth = [...monthsByYr.values()].some((s) => s.size >= 2);
-        const fyeAnchorMonth = colEntries[0]?.month ?? null;
-        if (fyeAnchorMonth !== null) {
-          const monthDist = (m1, m2) => {
-            const d = Math.abs(m1 - m2);
-            return Math.min(d, 12 - d);
-          };
-          if (hasMultiQuarterYr) {
-            const filtered = colEntries.filter((e) => e.month === fyeAnchorMonth);
-            if (filtered.length >= 2) colEntries = filtered;
-          } else if (
-            hasDupYrDiffMonth &&
-            colEntries.some((e) => e.month !== null && monthDist(e.month, fyeAnchorMonth) >= 2)
-          ) {
-            const filtered = colEntries.filter(
-              (e) => e.month === null || monthDist(e.month, fyeAnchorMonth) <= 1
-            );
-            if (filtered.length >= 2) colEntries = filtered;
+      if (stmtType === 'BS' && colEntries.length >= 2) {
+        const monthDist = (m1, m2) => {
+          const d = Math.abs(m1 - m2);
+          return Math.min(d, 12 - d);
+        };
+        if (colEntries.length >= 3) {
+          const monthsByYr = new Map();
+          for (const e of colEntries) {
+            if (e.month === null) continue;
+            if (!monthsByYr.has(e.yr)) monthsByYr.set(e.yr, new Set());
+            monthsByYr.get(e.yr).add(e.month);
           }
+          const hasMultiQuarterYr = [...monthsByYr.values()].some((s) => s.size >= 3);
+          const hasDupYrDiffMonth = [...monthsByYr.values()].some((s) => s.size >= 2);
+          const fyeAnchorMonth = colEntries[0]?.month ?? null;
+          if (fyeAnchorMonth !== null) {
+            if (hasMultiQuarterYr) {
+              const filtered = colEntries.filter((e) => e.month === fyeAnchorMonth);
+              if (filtered.length >= 2) colEntries = filtered;
+            } else if (
+              hasDupYrDiffMonth &&
+              colEntries.some((e) => e.month !== null && monthDist(e.month, fyeAnchorMonth) >= 2)
+            ) {
+              const filtered = colEntries.filter(
+                (e) => e.month === null || monthDist(e.month, fyeAnchorMonth) <= 1
+              );
+              if (filtered.length >= 2) colEntries = filtered;
+            }
+          }
+        }
+
+        // 동일 연도 비교열에 기초 잔액 조정열(ASC 606 등, 대부분 공란)과 정상 결산열이 공존할 때 밀도가 높은 결산열만 유지 (DE 등)
+        const yrGroups = new Map();
+        for (const e of colEntries) {
+          if (!yrGroups.has(e.yr)) yrGroups.set(e.yr, []);
+          yrGroups.get(e.yr).push(e);
+        }
+        const hasSameMonthDupYr = [...yrGroups.values()].some((arr) => {
+          if (arr.length < 2) return false;
+          for (let a = 0; a < arr.length; a++) {
+            for (let b = a + 1; b < arr.length; b++) {
+              if (
+                arr[a].month === null ||
+                arr[b].month === null ||
+                monthDist(arr[a].month, arr[b].month) <= 1
+              ) {
+                return true;
+              }
+            }
+          }
+          return false;
+        });
+        if (hasSameMonthDupYr) {
+          const colPopCounts = new Map();
+          for (const tr of trBlocks) {
+            if (/<th[\s>]/i.test(tr) || /class=["']r[eh]\b/i.test(tr)) continue;
+            const cells =
+              tr.match(/<td[^>]*class=["'](?:nump|num|text)["'][^>]*>[\s\S]*?<\/td>/gi) || [];
+            for (const e of colEntries) {
+              if (e.colIdx >= cells.length) continue;
+              const txt = cells[e.colIdx]
+                .replace(/<[^>]+>/g, '')
+                .replace(/&#160;|&nbsp;|\s/gi, '');
+              if (/\d/.test(txt)) {
+                colPopCounts.set(e.colIdx, (colPopCounts.get(e.colIdx) || 0) + 1);
+              }
+            }
+          }
+          const keepColIdx = new Set(colEntries.map((e) => e.colIdx));
+          for (const arr of yrGroups.values()) {
+            if (arr.length < 2) continue;
+            const closeMonths = arr.every(
+              (x) =>
+                arr[0].month === null ||
+                x.month === null ||
+                monthDist(x.month, arr[0].month) <= 1
+            );
+            if (!closeMonths) continue;
+            let bestEntry = arr[0];
+            let bestPop = colPopCounts.get(arr[0].colIdx) || 0;
+            for (let k = 1; k < arr.length; k++) {
+              const cand = arr[k];
+              const candPop = colPopCounts.get(cand.colIdx) || 0;
+              if (candPop > bestPop) {
+                bestPop = candPop;
+                bestEntry = cand;
+              }
+            }
+            for (const cand of arr) {
+              if (cand.colIdx !== bestEntry.colIdx) {
+                keepColIdx.delete(cand.colIdx);
+              }
+            }
+          }
+          const deduped = colEntries.filter((e) => keepColIdx.has(e.colIdx));
+          if (deduped.length >= 2) colEntries = deduped;
         }
       }
 
@@ -5891,6 +6019,23 @@ async function fetchSingle10KRStatements(cikUnpadded, accessionNumber, factsObj,
             parentPartnersRow.contextualLabel = 'Total parent partners capital';
           }
         }
+        for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+          const r = rows[rIdx];
+          if (
+            r.isTotalRow &&
+            (/^total\s+inventor(?:y|ies)$/i.test(r.companyLabel || '') ||
+              r.tag === 'InventoryNet')
+          ) {
+            const hasInventoryBreakdown = rows
+              .slice(Math.max(0, rIdx - 6), rIdx)
+              .some((prev) =>
+                /Inventory(?:RawMaterials|WorkInProcess|FinishedGoods)/i.test(prev.tag || '')
+              );
+            if (!hasInventoryBreakdown) {
+              r.isTotalRow = false;
+            }
+          }
+        }
       }
 
       return rows;
@@ -6853,20 +6998,111 @@ async function fetchMultiYear10KStructure(cik, factsObj, headers, options = {}) 
     if (all10Ks.length === 0) return null;
 
     const cikUnpadded = String(parseInt(cik, 10));
-    const parsedFilings = [];
+    const resultsByIdx = new Array(all10Ks.length).fill(null);
 
-    for (let i = 0; i < all10Ks.length; i += 2) {
-      if (i > 0) await delay(220);
-      const batch = all10Ks.slice(i, i + 2);
-      const results = await Promise.all(
-        batch.map((f) => fetchSingle10KRStatements(cikUnpadded, f.accn, factsObj, headers))
-      );
-      for (const res of results) {
+    const primaryIndices = [];
+    if (all10Ks.length <= 6) {
+      for (let idx = 0; idx < all10Ks.length; idx++) primaryIndices.push(idx);
+    } else {
+      for (const idx of [0, 1, 2, 4, 6, 8]) {
+        if (idx < all10Ks.length) primaryIndices.push(idx);
+      }
+    }
+    const primarySet = new Set(primaryIndices);
+
+    await Promise.all(
+      primaryIndices.map(async (idx) => {
+        const res = await fetchSingle10KRStatements(cikUnpadded, all10Ks[idx].accn, factsObj, headers);
         if (res && (res.IS?.length || res.BS?.length || res.CF?.length)) {
-          parsedFilings.push(res);
+          resultsByIdx[idx] = res;
+        }
+      })
+    );
+
+    if (all10Ks.length > primaryIndices.length) {
+      const coveredIS = new Set();
+      const coveredBS = new Set();
+      const coveredBsLiab = new Set();
+      const coveredCF = new Set();
+      const anchorHasTotalLiab = (resultsByIdx[0]?.BS || []).some(
+        (r) =>
+          !r.dimMember &&
+          (r.tag === 'Liabilities' || r.tag === 'LiabilitiesIncludingDeferredIncomeTaxes')
+      );
+      const collectYears = (rows, targetSet) => {
+        for (const r of rows || []) {
+          if (r.rowType !== 'USD' || r.dimMember) continue;
+          for (const yrStr of Object.keys(r.rValuesByYear || {})) {
+            const yn = Number(yrStr);
+            if (Number.isFinite(yn)) targetSet.add(yn);
+          }
+        }
+      };
+      for (const res of resultsByIdx) {
+        if (!res) continue;
+        collectYears(res.IS, coveredIS);
+        collectYears(res.BS, coveredBS);
+        collectYears(res.CF, coveredCF);
+        for (const r of res.BS || []) {
+          if (
+            !r.dimMember &&
+            r.rowType === 'USD' &&
+            (anchorHasTotalLiab
+              ? r.tag === 'Liabilities' || r.tag === 'LiabilitiesIncludingDeferredIncomeTaxes'
+              : r.tag === 'LiabilitiesCurrent')
+          ) {
+            for (const yrStr of Object.keys(r.rValuesByYear || {})) {
+              const yn = Number(yrStr);
+              if (Number.isFinite(yn)) coveredBsLiab.add(yn);
+            }
+          }
+        }
+      }
+      const allCovered = [...coveredIS, ...coveredBS, ...coveredCF];
+      const maxCoveredYr = Math.max(
+        Number(all10Ks[0]?.reportYear) || 0,
+        allCovered.length ? Math.max(...allCovered) : 0
+      );
+      if (maxCoveredYr > 0) {
+        const missingIS = new Set();
+        const missingBS = new Set();
+        const missingCF = new Set();
+        for (let y = maxCoveredYr - 9; y <= maxCoveredYr; y++) {
+          if (!coveredIS.has(y)) missingIS.add(y);
+          if (!coveredBS.has(y) || (coveredBsLiab.size > 0 && !coveredBsLiab.has(y))) {
+            missingBS.add(y);
+          }
+          if (!coveredCF.has(y)) missingCF.add(y);
+        }
+        const needGapIndices = [];
+        for (let idx = 0; idx < all10Ks.length; idx++) {
+          if (primarySet.has(idx)) continue;
+          const repYr = Number(all10Ks[idx].reportYear) || 0;
+          const canCoverBs = [...missingBS].some((my) => my >= repYr - 2 && my <= repYr + 1);
+          const canCoverIsCf = [...missingIS, ...missingCF].some(
+            (my) => my >= repYr - 3 && my <= repYr + 1
+          );
+          if (canCoverBs || canCoverIsCf) needGapIndices.push(idx);
+        }
+        if (needGapIndices.length > 0) {
+          await Promise.all(
+            needGapIndices.map(async (idx) => {
+              const res = await fetchSingle10KRStatements(
+                cikUnpadded,
+                all10Ks[idx].accn,
+                factsObj,
+                headers
+              );
+              if (res && (res.IS?.length || res.BS?.length || res.CF?.length)) {
+                resultsByIdx[idx] = res;
+              }
+            })
+          );
         }
       }
     }
+
+    const parsedFilings = resultsByIdx.filter(Boolean);
 
     // 지주사 재편 등으로 IS보다 BS 공시 시작연도가 늦고 10년 미만인 경우(예: DIS 2017 BS),
     // 엄격히 검증된 승계 전 법인 CIK의 과거 10-K를 추가 병합 (기존 10년 완료/단독 IPO 기업은 미실행)
@@ -6897,11 +7133,12 @@ async function fetchMultiYear10KStructure(cik, factsObj, headers, options = {}) 
         if (pred) {
           let predFactsObj = factsObj;
           try {
-            const pfRes = await fetch(
+            const pfRes = await fetchWithSecRetry(
               makeUrl(['data', 'sec', 'gov'], `api/xbrl/companyfacts/CIK${pred.cik}.json`),
-              { headers }
+              { headers },
+              3
             );
-            if (pfRes.ok) {
+            if (pfRes && pfRes.ok) {
               const pfData = await pfRes.json();
               if (pfData?.facts) predFactsObj = pfData.facts;
             }
@@ -6911,16 +7148,14 @@ async function fetchMultiYear10KStructure(cik, factsObj, headers, options = {}) 
             .filter((f) => !seenAccns.has(f.accn) && f.reportYear <= minBsYr)
             .slice(0, Math.max(1, 10 - all10Ks.length));
           const predCikUnpadded = String(parseInt(pred.cik, 10));
-          for (let i = 0; i < extra10Ks.length; i += 4) {
-            if (i > 0) await delay(120);
-            const batch = extra10Ks.slice(i, i + 4);
-            const results = await Promise.all(
-              batch.map((f) => fetchSingle10KRStatements(predCikUnpadded, f.accn, predFactsObj, headers))
-            );
-            for (const res of results) {
-              if (res && (res.IS?.length || res.BS?.length || res.CF?.length)) {
-                parsedFilings.push(res);
-              }
+          const predResults = await Promise.all(
+            extra10Ks.map((f) =>
+              fetchSingle10KRStatements(predCikUnpadded, f.accn, predFactsObj, headers)
+            )
+          );
+          for (const res of predResults) {
+            if (res && (res.IS?.length || res.BS?.length || res.CF?.length)) {
+              parsedFilings.push(res);
             }
           }
         }
@@ -7965,6 +8200,49 @@ async function fetchMultiYear10KStructure(cik, factsObj, headers, options = {}) 
         // 공시(fIdx) 1건 병합이 완료된 시점에 소계 오차 <= 3 달성 연도를 잠금
         updateReconciledYearLocks(anchorRows, stmtType);
       }
+
+      // [IS 후처리] 최신 연결 매출 행(ASC 606)에 누락된 구연도 합계를 별도 삽입된 과거 Total revenues 행에서 보충 (TSLA 등)
+      if (stmtType === 'IS') {
+        const revTopTags = new Set([
+          'RevenueFromContractWithCustomerExcludingAssessedTax',
+          'RevenueFromContractWithCustomerIncludingAssessedTax',
+          'Revenues',
+          'SalesRevenueNet',
+        ]);
+        const primaryRevRow = anchorRows.find(
+          (ar) =>
+            ar.isRecentAnchor &&
+            !ar.dimMember &&
+            !ar.nonSegAxis &&
+            ar.rowType === 'USD' &&
+            revTopTags.has(ar.tag)
+        );
+        if (primaryRevRow) {
+          for (const cand of anchorRows) {
+            if (
+              cand === primaryRevRow ||
+              cand.isRecentAnchor ||
+              cand.dimMember ||
+              cand.nonSegAxis ||
+              cand.rowType !== 'USD' ||
+              !revTopTags.has(cand.tag)
+            ) {
+              continue;
+            }
+            const overlapMatch = Object.entries(cand.rValuesByYear || {}).some(([yr, v]) => {
+              const pv = primaryRevRow.rValuesByYear?.[yr];
+              return typeof v === 'number' && typeof pv === 'number' && Math.abs(v - pv) <= 3;
+            });
+            if (overlapMatch) {
+              for (const [yr, v] of Object.entries(cand.rValuesByYear || {})) {
+                if (primaryRevRow.rValuesByYear[yr] === undefined && typeof v === 'number') {
+                  primaryRevRow.rValuesByYear[yr] = v;
+                }
+              }
+            }
+          }
+        }
+      }
     }
 
     baseStructure.coveredRYearsByStmt = coveredRYearsByStmt;
@@ -8371,6 +8649,9 @@ function buildEnglishDisplayLabel(item) {
   if (!base) {
     base = humanizeXbrlTag(item.tag) || 'Financial Line Item';
   }
+  if (item.tag === 'NetIncomeLoss' && /^income\s*\(loss\)$/i.test(base)) {
+    base = 'Net income (loss)';
+  }
 
   const dim = String(item.dimMember || '');
   if (dim.startsWith('CLASS_')) {
@@ -8396,6 +8677,16 @@ function buildEnglishDisplayLabel(item) {
         .replace(/\b\w/g, (c) => c.toUpperCase());
     if (segName && !base.toLowerCase().startsWith(`[${segName.toLowerCase()}`)) {
       return `[${segName}] ${base}`;
+    }
+  }
+
+  if (!dim.startsWith('CLASS_') && !dim.startsWith('SEG_') && item.nonSegMember) {
+    const segLabel = String(item.nonSegMember)
+      .replace(/\[member\]/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (segLabel && !base.toLowerCase().includes(segLabel.toLowerCase())) {
+      return `[${segLabel}] ${base}`;
     }
   }
 
@@ -9093,16 +9384,77 @@ export function auditAndGuardStatements(rawSheets, targetYears, ticker = '') {
       }
     };
 
+    const skipIntermediateCashSub = (r) =>
+      !/CashCashEquivalentsAndShortTermInvestments|CashCashEquivalentsRestrictedCashAndShortTermInvestments|CashAndMarketableSecurities/i.test(
+        r.tag || ''
+      ) && !/^total\s+cash.*(?:marketable|short-term)/i.test(r.companyLabel || '');
+    const isUtilityPpeRow = (r) =>
+      /PropertyPlantAndEquipment|AccumulatedDepreciation|UtilityPlant/i.test(r.tag || '') ||
+      /\butility\s+plant\b|\baccumulated\s+depreciation\b/i.test(r.companyLabel || '');
+    const isNonCurrentLiabRow = (r) =>
+      /LongTermDebt|LongtermObligations|CapitalizationLongtermDebt|DeferredIncomeTaxes|DeferredTaxLiabilities|Postemployment|Pension|OperatingLeaseLiabilityNoncurrent|RegulatoryLiability|Noncurrent/i.test(
+        r.tag || ''
+      ) ||
+      /long-?term\s+(?:debt|obligations?|borrowings?|liabilities)|post-?employment|deferred\s+(?:income\s+)?tax|total\s+capitalization/i.test(
+        r.companyLabel || ''
+      );
+
+    let caStart = 0;
+    if (caIdx > 0) {
+      for (let i = caIdx - 1; i >= 0; i--) {
+        if (isMainUsd(bs[i]) && isUtilityPpeRow(bs[i])) {
+          caStart = i + 1;
+          break;
+        }
+      }
+    }
+
+    let clStart = aIdx !== -1 && aIdx < clIdx ? aIdx + 1 : 0;
+    const hasCapBeforeCl =
+      clIdx !== -1 &&
+      bs
+        .slice(clStart, clIdx)
+        .some(
+          (r) =>
+            isMainUsd(r) &&
+            (/CapitalizationLongtermDebt|StockholdersEquity|PartnersCapital/i.test(
+              r.tag || ''
+            ) ||
+              /^total\s+(?:capitalization|common\s+shareholders)/i.test(
+                r.companyLabel || ''
+              ))
+        );
+    if (hasCapBeforeCl) {
+      for (let i = clIdx - 1; i >= clStart; i--) {
+        if (
+          isMainUsd(bs[i]) &&
+          !/Current/i.test(bs[i].tag || '') &&
+          (/CapitalizationLongtermDebt|StockholdersEquity|PartnersCapital|LongTermDebt/i.test(
+            bs[i].tag || ''
+          ) ||
+            /^total\s+(?:capitalization|long-?term\s+debt|common\s+shareholders)/i.test(
+              bs[i].companyLabel || ''
+            ))
+        ) {
+          clStart = i + 1;
+          break;
+        }
+      }
+    }
+
     for (let yi = 0; yi < targetYears.length; yi++) {
       const yr = targetYears[yi];
 
-      if (caIdx > 0) {
+      if (caIdx > caStart) {
         const rep = valAt(bs[caIdx], yi);
         if (rep !== null) {
-          let { sum, count } = sumRows(bs, 0, caIdx, yi);
+          let { sum, count } = sumRows(bs, caStart, caIdx, yi, skipIntermediateCashSub);
           let tol = Math.max(3, count);
-          if (Math.abs(sum - rep) > tol && tryPruneOne(bs, 0, caIdx, yi, yr, sum - rep, tol)) {
-            ({ sum, count } = sumRows(bs, 0, caIdx, yi));
+          if (
+            Math.abs(sum - rep) > tol &&
+            tryPruneOne(bs, caStart, caIdx, yi, yr, sum - rep, tol, skipIntermediateCashSub)
+          ) {
+            ({ sum, count } = sumRows(bs, caStart, caIdx, yi, skipIntermediateCashSub));
           }
           if (count > 0) recordCheck('AssetsCurrent', yr, sum - rep, tol);
         }
@@ -9121,21 +9473,39 @@ export function auditAndGuardStatements(rawSheets, targetYears, ticker = '') {
             const ca = valAt(bs[caIdx], yi);
             if (ca !== null) {
               let { sum: ncaSum, count } = sumRows(bs, caIdx + 1, aIdx, yi);
+              let prePpe = 0;
+              if (caStart > 0) {
+                const utilNet = bs
+                  .slice(0, caStart)
+                  .find((r) => isMainUsd(r) && /PropertyPlantAndEquipmentNet/i.test(r.tag || ''));
+                const utilGross = bs
+                  .slice(0, caStart)
+                  .find(
+                    (r) =>
+                      isMainUsd(r) &&
+                      /PropertyPlantAndEquipmentGross|PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetBeforeAccumulatedDepreciationAndAmortization|^PropertyPlantAndEquipment$/i.test(
+                        r.tag || ''
+                      )
+                  );
+                const utilNetVal = utilNet ? valAt(utilNet, yi) : null;
+                const utilGrossVal = utilGross ? valAt(utilGross, yi) : null;
+                if (utilNetVal !== null) prePpe = utilNetVal;
+                else if (utilGrossVal !== null) prePpe = utilGrossVal;
+              }
               const tol = Math.max(3, count + 1);
               if (
-                Math.abs(ca + ncaSum - repA) > tol &&
-                tryPruneOne(bs, caIdx + 1, aIdx, yi, yr, ca + ncaSum - repA, tol)
+                Math.abs(ca + ncaSum + prePpe - repA) > tol &&
+                tryPruneOne(bs, caIdx + 1, aIdx, yi, yr, ca + ncaSum + prePpe - repA, tol)
               ) {
                 ({ sum: ncaSum, count } = sumRows(bs, caIdx + 1, aIdx, yi));
               }
-              if (count > 0) recordCheck('Assets', yr, ca + ncaSum - repA, tol);
+              if (count > 0) recordCheck('Assets', yr, ca + ncaSum + prePpe - repA, tol);
             }
           }
         }
       }
 
-      if (clIdx !== -1) {
-        const clStart = aIdx !== -1 && aIdx < clIdx ? aIdx + 1 : 0;
+      if (clIdx !== -1 && clIdx > clStart) {
         const rep = valAt(bs[clIdx], yi);
         if (rep !== null) {
           const skipSp = (r) =>
@@ -9184,7 +9554,20 @@ export function auditAndGuardStatements(rawSheets, targetYears, ticker = '') {
 
       if (eqIdx !== -1) {
         const eqBoundary = Math.max(lIdx, nclIdx, clIdx);
-        const eqStart = eqBoundary !== -1 ? eqBoundary + 1 : 0;
+        let eqStart = eqBoundary !== -1 ? eqBoundary + 1 : 0;
+        if (lIdx === -1 && eqBoundary === clIdx) {
+          for (let i = eqIdx - 1; i >= eqStart; i--) {
+            if (
+              isMainUsd(bs[i]) &&
+              (isNonCurrentLiabRow(bs[i]) ||
+                isMezzanineOrTemporaryEquityRow(bs[i].tag, bs[i].contextualLabel) ||
+                isSpecialStandaloneBsLiabilityRow(bs[i].tag, bs[i].contextualLabel))
+            ) {
+              eqStart = i + 1;
+              break;
+            }
+          }
+        }
         const repEq = valAt(bs[eqIdx], yi);
         if (repEq !== null && eqStart < eqIdx) {
           const onlyEq = (r) =>
@@ -9285,12 +9668,31 @@ export function auditAndGuardStatements(rawSheets, targetYears, ticker = '') {
         const gp = valAt(is[gpIdx], yi);
         if (rev === null || gp === null) continue;
         let { sum, count } = sumRows(is, revIdx + 1, gpIdx, yi);
+        if (count === 0) {
+          const singleTotalCogs = is
+            .slice(revIdx + 1, gpIdx)
+            .find(
+              (r) =>
+                isMainUsd(r) &&
+                r.isTotalRow &&
+                /^(?:CostOfRevenue|CostOfGoodsAndServicesSold|CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization)$/i.test(
+                  r.tag || ''
+                ) &&
+                valAt(r, yi) !== null
+            );
+          if (singleTotalCogs) {
+            sum = valAt(singleTotalCogs, yi);
+            count = 1;
+          }
+        }
         const tol = Math.max(3, count + 1);
         let diff = rev + cogsSign * sum - gp;
-        if (
-          Math.abs(diff) > tol &&
-          tryPruneOne(is, revIdx + 1, gpIdx, yi, targetYears[yi], diff, tol, () => true, cogsSign)
-        ) {
+        for (let prunePass = 0; prunePass < 2 && Math.abs(diff) > tol; prunePass++) {
+          if (
+            !tryPruneOne(is, revIdx + 1, gpIdx, yi, targetYears[yi], diff, tol, () => true, cogsSign)
+          ) {
+            break;
+          }
           ({ sum, count } = sumRows(is, revIdx + 1, gpIdx, yi));
           diff = rev + cogsSign * sum - gp;
         }
@@ -9557,6 +9959,9 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
     const recentForms = subData?.filings?.recent?.form || [];
     const has10KInRecent = recentForms.some((f) => /^10-K(?:\/A)?$/i.test(f));
     const has20FInRecent = recentForms.some((f) => /^(?:20-F|40-F)(?:\/A)?$/i.test(f));
+    const hasForeignFormsInRecent = recentForms.some((f) =>
+      /^(?:20-F|40-F|6-K|F-1|F-3|F-3ASR|F-3D|F-4|F-6|F-10)(?:\/A)?$/i.test(f)
+    );
     if (!has10KInRecent && has20FInRecent) {
       return NextResponse.json(
         {
@@ -9584,6 +9989,14 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
     if (!has10KInRecent && subData) {
       const existing10Ks = await extract10KsFromSubmissionsData(subData, headers, 1);
       if (existing10Ks.length === 0) {
+        if (hasForeignFormsInRecent) {
+          return NextResponse.json(
+            {
+              error: `'${entityName}'(${query})은(는) 미국 국내기업(10-K)이 아닌 해외 상장기업(SEC 20-F/40-F/6-K 공시 대상)으로, 본 10-K 재무제표 자동 추출 대상에서 제외됩니다.`,
+            },
+            { status: 422 }
+          );
+        }
         const pred = await findVerifiedPredecessor10KCik({
           targetCik: cik,
           targetEntityName: entityName,
@@ -9628,6 +10041,14 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
       targetEntityName: entityName,
       targetTicker: query,
     });
+    if (!actualStructure) {
+      return NextResponse.json(
+        {
+          error: `'${entityName}'(${query})의 연간 사업보고서(SEC 10-K) 재무제표를 찾을 수 없어 자동 추출 대상에서 제외됩니다.`,
+        },
+        { status: 422 }
+      );
+    }
 
     // 3. 최근 보고된 10-K 기준 10개년도 범위 산출 (수치 로직 100% 동일)
     const targetYears = determineTenYearWindow(usGaap, actualStructure);
@@ -11182,6 +11603,7 @@ export async function exportSecExcel({ ticker, apiKey = '', userEmail = '', lang
           tag: rRow.tag,
           dimAxis: rRow.dimAxis || '',
           dimMember: rRow.dimMember || '',
+          nonSegMember: rRow.nonSegMember || '',
           blockAbstract: rRow.blockAbstract || '',
           shareUnit: rRow.shareUnit || '',
           companyLabel: rRow.companyLabel,

@@ -33,6 +33,9 @@ __pycache__/
 # exported test files
 *.xlsx
 
+# batch audit results
+audit_results/
+
 # env files
 .env*
 !.env.example
