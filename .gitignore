@@ -39,3 +39,9 @@ audit_results/
 # env files
 .env*
 !.env.example
+
+# supabase temp
+supabase/.temp/
+
+.vercel
+.env*

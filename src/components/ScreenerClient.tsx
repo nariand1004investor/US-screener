@@ -22,6 +22,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import AdminSecretBadge from "@/components/AdminSecretBadge";
 import ApiKeyModal from "@/components/ApiKeyModal";
 import ColumnFilterPopover, {
   isCategoryFilterKey,
@@ -1537,6 +1538,7 @@ export default function ScreenerClient({ data }: ScreenerClientProps) {
                 )}
               </span>
             </div>
+            <AdminSecretBadge />
           </div>
 
           <div className="flex w-full flex-wrap items-center gap-2 lg:w-auto lg:justify-end">

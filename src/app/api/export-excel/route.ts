@@ -1,5 +1,9 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { exportSecExcel } from "@/lib/secExcelExporter";
+import {
+  extractTrackingContext,
+  recordExcelDownloadContext,
+} from "@/lib/analytics";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,6 +15,9 @@ const INVALID_GEMINI_KEY_MSG =
   "입력하신 Gemini API 키가 유효하지 않거나 사용 한도를 초과했습니다. 키를 다시 확인해 주세요.";
 
 export async function POST(request: NextRequest) {
+  const startedAt = Date.now();
+  const trackingCtx = extractTrackingContext(request);
+
   let body: { ticker?: unknown; language?: unknown; apiKey?: unknown } = {};
   try {
     const parsed = await request.json();
@@ -63,12 +70,23 @@ export async function POST(request: NextRequest) {
   const userEmail = process.env.SEC_USER_EMAIL?.trim() || "";
 
   if (language === "en") {
-    return exportSecExcel({
+    const response = await exportSecExcel({
       ticker,
       apiKey: "",
       userEmail,
       language: "en",
     });
+    if (response.status === 200 && trackingCtx) {
+      const elapsedMs = Date.now() - startedAt;
+      try {
+        after(async () => {
+          await recordExcelDownloadContext(trackingCtx, ticker, "en", elapsedMs);
+        });
+      } catch {
+        // Never allow analytics scheduling to interrupt downloads.
+      }
+    }
+    return response;
   }
 
   const bodyApiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
@@ -96,10 +114,21 @@ export async function POST(request: NextRequest) {
     // On transient network timeout, continue to exportSecExcel which has its own handling.
   }
 
-  return exportSecExcel({
+  const response = await exportSecExcel({
     ticker,
     apiKey,
     userEmail,
     language: "ko",
   });
+  if (response.status === 200 && trackingCtx) {
+    const elapsedMs = Date.now() - startedAt;
+    try {
+      after(async () => {
+        await recordExcelDownloadContext(trackingCtx, ticker, "ko", elapsedMs);
+      });
+    } catch {
+      // Never allow analytics scheduling to interrupt downloads.
+    }
+  }
+  return response;
 }
