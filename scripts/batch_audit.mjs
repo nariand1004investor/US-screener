@@ -93,25 +93,30 @@ function selectTickers(opts) {
 }
 
 function readSheetRows(ws) {
-  if (!ws) return { years: [], rows: [] };
-  const allRows = [];
-  ws.eachRow((row, rowNum) => {
+  if (!ws || ws.rowCount < 1) return { years: [], rows: [] };
+  const hdrRow = ws.getRow(1);
+  const colCount = hdrRow.cellCount || 0;
+  const years = [];
+  for (let c = 2; c <= colCount; c++) {
+    years.push(String(hdrRow.getCell(c).value ?? '').trim());
+  }
+  const rows = [];
+  for (let rNum = 2; rNum <= ws.rowCount; rNum++) {
+    const row = ws.getRow(rNum);
+    const label = String(row.getCell(1).value ?? '').trim();
     const vals = [];
-    row.eachCell({ includeEmpty: true }, (cell, colNum) => {
-      vals[colNum - 1] = cell.value;
-    });
-    allRows.push({
-      rowNum,
-      label: String(vals[0] ?? '').trim(),
+    for (let c = 2; c <= colCount; c++) {
+      const v = row.getCell(c).value;
+      vals.push(typeof v === 'number' && Number.isFinite(v) ? v : null);
+    }
+    rows.push({
+      rowNum: rNum,
+      label,
       isBold: Boolean(row.getCell(1)?.font?.bold),
-      vals: vals.slice(1).map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)),
+      vals,
     });
-  });
-  const header = allRows[0];
-  const years = header
-    ? ws.getRow(1).values.slice(2).map((y) => String(y ?? '').trim())
-    : [];
-  return { years, rows: allRows.slice(1) };
+  }
+  return { years, rows };
 }
 
 function auditWorkbook(wb) {
@@ -135,11 +140,11 @@ function auditWorkbook(wb) {
     };
 
     const caIdx = findIdx(/^total current assets$/i);
-    const aIdx = findIdx(/^total assets$|^assets, total$/i);
+    const aIdx = findIdx(/^total assets$|^assets, total$|^assets$/i);
     const clIdx = findIdx(/^total current liabilities$/i);
     const lIdx = findIdx(/^total liabilities$/i);
     const lseIdx = findIdx(
-      /^total liabilities.*(?:equity|deficit|capital)|^total capitalization and liabilities$/i,
+      /^(?:total\s+)?liabilities.*(?:equity|deficit|capital)|^total capitalization and liabilities$/i,
       true
     );
     const eqIdx = findIdx(
@@ -150,11 +155,125 @@ function auditWorkbook(wb) {
     const isIntermediateCashSub = (lbl) =>
       /^total cash.*(?:marketable|short-term|investments)/i.test(lbl);
     const isUtilityPpe = (lbl) =>
-      /^property,\s*plant\s+and\s+equipment|^utility\s+plant|^accumulated\s+depreciation/i.test(lbl);
+      /^property,\s*plant\s+and\s+equipment|^utility\s+plant|^accumulated\s+depreciation|^total\s+(?:investments|other assets|utility plant|property)|^net\s+(?:property|utility)/i.test(
+        lbl
+      );
     const isMezz = (lbl) =>
       !/\bnon[-\s]?redeemable\b/i.test(lbl) &&
-      (/\bredeemable\b|\btemporary\s+equity\b|\bconvertible\s+(?:preferred\s+stock|senior\s+notes)\b/i.test(lbl) ||
+      (/\bmezzanine\b|\bredeemable\b|\btemporary\s+equity\b|\bconvertible\s+(?:preferred\s+stock|senior\s+notes)\b|\bsenior\s+preferred\b/i.test(
+        lbl
+      ) ||
         /^noncontrolling\s+interests?\b/i.test(lbl));
+
+    const computeSectionAwareSum = (startIdx, endIdx, yi) => {
+      let totalSum = 0;
+      let totalCount = 0;
+      let secItems = [];
+      const isGrossPropItem = (sl) =>
+        /^(?:plant|utility\s+plant|net\s+utility\s+plant|other\s+property|oil\s+and\s+gas\s+propert|gathering|land\b|buildings|furniture|equipment|trucks|trailers|single-family\s+properties|investment\s+propert|rental\s+homes|accumulated\s+depreciation|other$)/i.test(
+          sl
+        );
+      for (let i = startIdx; i < endIdx; i++) {
+        const r = bs[i];
+        const lbl = r.label || '';
+        const val = r.vals[yi];
+        if (isIntermediateCashSub(lbl)) continue;
+
+        const isFullSecSub =
+          /^subtotal\s+(?:assets|liabilities)$/i.test(lbl) ||
+          /^total\s+current\s+(?:assets|liabilities)$/i.test(lbl) ||
+          /^total\s+(?:investments(?:\s+and\s+other\s+assets)?|other\s+assets(?:\(\d+\))?|utility\s+plant|real\s+estate\s+assets(?:,\s*net)?|non-?current\s+(?:assets|liabilities)|long-?term\s+(?:assets|liabilities)|deferred\s+credits.*liabilities|other\s+liabilities(?:\(\d+\))?)/i.test(
+            lbl
+          );
+        const isTotalPropSub = /^total\s+property(?:,\s*plant\s+and\s+equipment)?$/i.test(lbl);
+        const hasGrossPropBefore = secItems.some((it) => isGrossPropItem(it.lbl));
+        const hasNetUtilityFollowup =
+          /^net\s+utility\s+plant$/i.test(lbl) &&
+          [bs[i + 1]?.label, bs[i + 2]?.label].some(
+            (nl, off) =>
+              nl &&
+              /^net\s+property,?\s*plant\s+and\s+equipment/i.test(nl) &&
+              typeof bs[i + 1 + off]?.vals[yi] === 'number'
+          );
+        const hasTotalRealEstateFollowup =
+          /^(?:single-family\s+properties(?:\s+in\s+operation)?,\s*net|investment\s+propert(?:y|ies),\s*net|real\s+estate(?:\s+investments)?,\s*net)$/i.test(
+            lbl
+          ) &&
+          [1, 2, 3, 4].some(
+            (off) =>
+              bs[i + off]?.label &&
+              /^total\s+real\s+estate\s+assets(?:,\s*net)?$/i.test(bs[i + off].label) &&
+              typeof bs[i + off].vals[yi] === 'number'
+          );
+        const isNetPpeSub =
+          isTotalPropSub ||
+          (!hasNetUtilityFollowup &&
+            !hasTotalRealEstateFollowup &&
+            secItems.length >= 1 &&
+            typeof val === 'number' &&
+            ((/^(?:net\s+)?property,?\s*(?:(?:plant\s+)?and\s+)?equipment(?:,\s*net)?$|^net\s+utility\s+plant$/i.test(
+              lbl
+            ) &&
+              hasGrossPropBefore) ||
+              (/^(?:single-family\s+properties(?:\s+in\s+operation)?,\s*net|investment\s+propert(?:y|ies),\s*net|real\s+estate(?:\s+investments)?,\s*net)$/i.test(
+                lbl
+              ) &&
+                hasGrossPropBefore)));
+
+        if (isFullSecSub && typeof val === 'number') {
+          totalSum += val;
+          totalCount++;
+          secItems = [];
+          continue;
+        }
+        if (isNetPpeSub && typeof val === 'number') {
+          // Pop only contiguous trailing gross-PP&E items so earlier Cash/Receivables/Investments stay intact (UHAL, APA, NI)
+          while (secItems.length > 0 && isGrossPropItem(secItems[secItems.length - 1].lbl)) {
+            secItems.pop();
+          }
+          totalSum += val;
+          totalCount++;
+          continue;
+        }
+        // Handle REIT legacy years where held-for-sale was already rolled inside Single-family properties, net (before Total real estate assets, net existed)
+        if (
+          /held\s+for\s+sale/i.test(lbl) &&
+          typeof val === 'number' &&
+          i >= 3 &&
+          /single-family\s+properties(?:\s+in\s+operation)?,\s*net/i.test(bs[i - 2]?.label || bs[i - 1]?.label || '')
+        ) {
+          const totalReRow = bs
+            .slice(startIdx, endIdx)
+            .find((rr) => /^total\s+real\s+estate\s+assets/i.test(rr.label || ''));
+          if (totalReRow && totalReRow.vals[yi] === null) {
+            const landVal = bs[startIdx]?.vals[yi];
+            const bldgVal = bs[startIdx + 1]?.vals[yi];
+            const grossVal = bs[startIdx + 2]?.vals[yi];
+            if (
+              typeof landVal === 'number' &&
+              typeof bldgVal === 'number' &&
+              typeof grossVal === 'number' &&
+              Math.abs(grossVal - (landVal + bldgVal) - val) <= 3
+            ) {
+              continue;
+            }
+          }
+        }
+        if (/^total\s+/i.test(lbl) && !/^total\s+inventor(?:y|ies)$/i.test(lbl)) {
+          if (secItems.length > 0 && typeof val === 'number') {
+            totalSum += val;
+            totalCount++;
+            secItems = [];
+          }
+          continue;
+        }
+        if (typeof val === 'number') {
+          secItems.push({ lbl, val });
+        }
+      }
+      const remSum = secItems.reduce((s, it) => s + it.val, 0);
+      return { sum: totalSum + remSum, count: totalCount + secItems.length };
+    };
 
     let caStart = 0;
     if (caIdx > 0) {
@@ -171,6 +290,16 @@ function auditWorkbook(wb) {
       for (let i = clIdx - 1; i >= clStart; i--) {
         if (/^total capitalization$|^total long-term debt$|^total common shareholders/i.test(bs[i].label)) {
           clStart = i + 1;
+          break;
+        }
+      }
+    }
+
+    let lStart = aIdx !== -1 && aIdx < lIdx ? aIdx + 1 : 0;
+    if (lIdx !== -1) {
+      for (let i = (clIdx !== -1 && clIdx < lIdx ? clIdx - 1 : lIdx - 1); i >= lStart; i--) {
+        if (/^total capitalization$|^total long-term debt$|^total common shareholders/i.test(bs[i].label)) {
+          lStart = i + 1;
           break;
         }
       }
@@ -201,12 +330,18 @@ function auditWorkbook(wb) {
           warnings.push(`BS:CA(${yr}: sum=${sum} vs ${rep})`);
         }
       }
+      if (aIdx > 0 && aVal !== null) {
+        const { sum, count } = computeSectionAwareSum(0, aIdx, yi);
+        const tol = Math.max(5, count + 2);
+        if (count > 0 && Math.abs(sum - aVal) > tol) {
+          warnings.push(`BS:TOTAL_ASSETS_SUM(${yr}: sum=${sum} vs ${aVal})`);
+        }
+      }
       if (clIdx > clStart && bs[clIdx].vals[yi] !== null) {
         let sum = 0;
         let cnt = 0;
         for (let i = clStart; i < clIdx; i++) {
           const r = bs[i];
-          if (isMezz(r.label)) continue;
           if (/^total /i.test(r.label)) continue;
           if (r.vals[yi] !== null) {
             sum += r.vals[yi];
@@ -219,6 +354,14 @@ function auditWorkbook(wb) {
           warnings.push(`BS:CL(${yr}: sum=${sum} vs ${rep})`);
         }
       }
+      if (lIdx > lStart && bs[lIdx].vals[yi] !== null) {
+        const { sum, count } = computeSectionAwareSum(lStart, lIdx, yi);
+        const lRep = bs[lIdx].vals[yi];
+        const tol = Math.max(5, count + 2);
+        if (count > 0 && Math.abs(sum - lRep) > tol) {
+          warnings.push(`BS:TOTAL_LIAB_SUM(${yr}: sum=${sum} vs ${lRep})`);
+        }
+      }
       if (aVal !== null && lIdx !== -1 && bs[lIdx].vals[yi] !== null && eqIdx !== -1 && bs[eqIdx].vals[yi] !== null) {
         const lVal = bs[lIdx].vals[yi];
         const eVal = bs[eqIdx].vals[yi];
@@ -226,16 +369,30 @@ function auditWorkbook(wb) {
           bs[eqIdx].label
         ) && eqIdx > 0 && /noncontrolling/i.test(bs[eqIdx - 1]?.label || '');
         const scanEnd = lseIdx > eqIdx ? lseIdx : eqIdx;
+        let firstCommonEqIdx = eqIdx;
+        for (let i = lIdx + 1; i < eqIdx; i++) {
+          const lbl = bs[i].label || '';
+          if (
+            !isMezz(lbl) &&
+            !/preferred/i.test(lbl) &&
+            /^(?:common\s+stock|additional\s+paid-?in|paid-?in\s+capital|retained\s+(?:earnings|deficit)|accumulated\s+(?:deficit|other\s+comprehensive)|treasury\s+stock|stockholders'?\s*equity|shareholders'?\s*equity|partners'?\s*capital)/i.test(
+              lbl
+            )
+          ) {
+            firstCommonEqIdx = i;
+            break;
+          }
+        }
         let mezz = 0;
         for (let i = lIdx + 1; i < scanEnd; i++) {
           if (i === eqIdx) continue;
-          const lbl = bs[i].label;
+          const lbl = bs[i].label || '';
           if (hasSeparateTotalEq && /^noncontrolling\s+interests?\b/i.test(lbl)) continue;
           if (
-            (!/\bnon[-\s]?redeemable\b/i.test(lbl) &&
-              /\bredeemable\b|\btemporary\s+equity\b|\bconvertible\s+(?:preferred\s+stock|senior\s+notes)\b/i.test(
-                lbl
-              )) ||
+            isMezz(lbl) ||
+            (i < firstCommonEqIdx &&
+              !/^total\s+/i.test(lbl) &&
+              /(?:preferred\s+(?:stock|shares|units)|temporary|mezzanine)/i.test(lbl)) ||
             (i > eqIdx && /noncontrolling\s+interest/i.test(lbl))
           ) {
             if (bs[i].vals[yi] !== null) mezz += bs[i].vals[yi];
@@ -272,7 +429,8 @@ function auditWorkbook(wb) {
   };
 
   const pickBestRow = (rowsList, regex) => {
-    const cands = rowsList.filter((r) => regex.test(r.label));
+    const nonDimCands = rowsList.filter((r) => !/^\s*\[/.test(r.label) && regex.test(r.label));
+    const cands = nonDimCands.length > 0 ? nonDimCands : rowsList.filter((r) => regex.test(r.label));
     if (cands.length === 0) return null;
     return cands.reduce((best, cur) => {
       const bCnt = best.vals.filter((v) => v !== null).length;
@@ -288,14 +446,14 @@ function auditWorkbook(wb) {
   const revRow =
     pickBestRow(
       isSheet.rows,
-      /^(?:total\s+)?(?:net\s+|operating\s+|consolidated\s+)?(?:revenues?|sales|sales and revenues?|net sales|interest income|total interest and noninterest income)$/i
-    ) || pickBestRow(isSheet.rows, /^total\s+sales\s+and\s+revenues?$/i);
+      /^(?:total\s+)?(?:net\s+(?:operating\s+)?|operating\s+|consolidated\s+)?(?:revenues?(?:\s+and\s+other(?:\s+(?:revenues?|income))?)?|sales|sales and revenues?|net sales|interest income|net interest income|total interest and noninterest income|total investment income|rents and other.*revenues?)$/i
+    ) || pickBestRow(isSheet.rows, /^total\s+sales\s+and\s+revenues?$|^total\s+revenues?\s+and\s+other/i);
   const netRow =
     pickBestRow(
       isSheet.rows,
-      /^(?:consolidated\s+)?(?:net\s+(?:income(?:\s*\(loss\))?|earnings(?:\s*\(loss\))?|loss|\(loss\)\s+income)|profit\s*\(loss\)|income\s*\(loss\))(?:\s+attributable\s+to.*)?$/i
-    ) || pickBestRow(isSheet.rows, /^net\s+income/i);
-  const assetsRow = pickBestRow(bs, /^total assets$|^assets, total$/i);
+      /^(?:consolidated\s+)?(?:net\s+(?:income(?:\s*\/?\s*\(loss\))?|earnings(?:\s*\/?\s*\(loss\))?|loss|\(loss\)\s+income)|profit\s*\(loss\)|income\s*\(loss\)|earnings\s+available\s+to\s+common\s+stockholders)(?:\s+(?:attributable|available)\s+to.*)?$/i
+    ) || pickBestRow(isSheet.rows, /^net\s+income|^net\s+loss/i);
+  const assetsRow = pickBestRow(bs, /^total assets$|^assets, total$|^assets$/i);
 
   checkContinuity('Revenue', revRow);
   checkContinuity('NetIncome', netRow);
