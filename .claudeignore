@@ -1,0 +1,7 @@
+audit_results/
+.next/
+node_modules/
+public/data/*.json
+.cache/
+.env.local
+*.xlsx
