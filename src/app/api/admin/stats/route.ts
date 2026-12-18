@@ -3,6 +3,10 @@ import { isAdminRequest } from "@/lib/adminAuth";
 import {
   getAnalyticsBadgeSummary,
   getAnalyticsSummary,
+  getFilteredDownloadLogs,
+  getTickerDownloadStats,
+  normalizeDateRange,
+  normalizeLanguageFilter,
 } from "@/lib/analytics";
 
 export const runtime = "nodejs";
@@ -13,13 +17,35 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const mode = request.nextUrl.searchParams.get("mode");
+  const sp = request.nextUrl.searchParams;
+  const mode = sp.get("mode");
 
   try {
-    const payload =
-      mode === "badge"
-        ? await getAnalyticsBadgeSummary()
-        : await getAnalyticsSummary();
+    let payload: unknown;
+
+    if (mode === "badge") {
+      payload = await getAnalyticsBadgeSummary();
+    } else if (mode === "tickers") {
+      const range = normalizeDateRange(sp.get("range"), "7d");
+      const limitParam = Number(sp.get("limit") || "200");
+      payload = await getTickerDownloadStats(
+        range,
+        Number.isFinite(limitParam) ? limitParam : 200
+      );
+    } else if (mode === "logs") {
+      const range = normalizeDateRange(sp.get("range"), "7d");
+      const lang = normalizeLanguageFilter(sp.get("lang"), "all");
+      const q = sp.get("q") || "";
+      const limitParam = Number(sp.get("limit") || "100");
+      payload = await getFilteredDownloadLogs({
+        range,
+        lang,
+        q,
+        limit: Number.isFinite(limitParam) ? limitParam : 100,
+      });
+    } else {
+      payload = await getAnalyticsSummary();
+    }
 
     return NextResponse.json(payload, {
       headers: {
