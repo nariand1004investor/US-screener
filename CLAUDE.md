@@ -37,7 +37,7 @@
 - `src/lib/koreanLabels.ts`, `src/lib/format.ts`, `src/lib/notes.ts`: 한글 섹터/산업/국가 매핑, 수치 포맷, 비공개 메모 저장소 유틸
 
 ### 데이터 수집 · 자동화 (`scripts/`, `.github/workflows/`)
-- `scripts/update_market_cap.py`: Nasdaq Screener + 환율 API 기반 일일 시총/주가/PER/배당률 + `price_history.json` 증분 갱신
+- `scripts/update_market_cap.py`: Nasdaq Screener(12초·2회) → 실패 시 TradingView America Scanner 자동 폴백 + 환율 API 기반 일일 시총/주가 갱신, PER/배당률은 SEC 순이익·배당 기반 자체 계산, `price_history.json` 증분 갱신. 검증: `python scripts/update_market_cap.py --source tradingview --dry-run` (파일 미기록)
 - `scripts/build_revenue_data.py`, `scripts/build_price_history.py`, `scripts/build_company_descriptions.py`: 정적 데이터 빌드 스크립트
 - `scripts/batch_audit.mjs`: SEC 엑셀 추출 회귀/정합성/속도 배치 감사 스크립트
 - `.github/workflows/daily-market-cap.yml`: 한국시간 화~토 오전 07:30 (`cron: '30 22 * * 1-5'`) 자동 갱신·커밋·푸시

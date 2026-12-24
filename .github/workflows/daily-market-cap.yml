@@ -16,6 +16,7 @@ concurrency:
 jobs:
   update-market-cap:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -29,10 +30,15 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install --no-cache-dir requests
 
-      - name: Update market cap, price, and rank from Nasdaq API
+      # Nasdaq API first (12s timeout, 2 attempts); falls back to the TradingView
+      # America scanner automatically. Existing JSON is left untouched on failure.
+      - name: Update market cap, price, and rank (Nasdaq -> TradingView fallback)
+        id: update
         run: python scripts/update_market_cap.py
 
       - name: Commit and push updated screener JSON
+        env:
+          QUOTE_SOURCE: ${{ steps.update.outputs.quote_source }}
         run: |
           TARGET_FILES=("public/data/revenue_screener.json")
           if [ -f "public/data/price_history.json" ]; then
@@ -45,5 +51,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "${TARGET_FILES[@]}"
-          git commit -m "chore: daily market cap & price update"
+          git commit -m "chore: daily market cap & price update (${QUOTE_SOURCE:-unknown})"
           git push origin HEAD:main
